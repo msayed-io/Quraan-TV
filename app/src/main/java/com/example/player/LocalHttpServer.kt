@@ -2,6 +2,7 @@ package com.example.player
 
 import android.content.Context
 import android.util.Log
+import com.example.data.ArtworkExtractor
 import com.example.data.AudioTrack
 import com.example.data.QuranMediaSaver
 import com.example.data.SavedAudioResult
@@ -40,6 +41,7 @@ class LocalHttpServer(
     private val cacheDir: File? = null,
     private val onPlayCustomAudio: (SavedAudioResult, Boolean) -> Unit = { _, _ -> },
     private val onSyncTime: (Long, String?) -> Unit = { _, _ -> },
+    private val onSeekMs: (Long) -> Unit = {},
     private val getCurrentState: () -> QuranPlayerUiState
 ) {
     private var serverSocket: ServerSocket? = null
@@ -73,6 +75,731 @@ class LocalHttpServer(
             }
             return null
         }
+
+        // Exact phone remote design from quran-tv-remote.html wired to real TV endpoints
+        internal val HTML_REMOTE_PAGE: String = """
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>تلفاز القرآن الكريم</title>
+<style>
+/* الخطوط: محلية بالكامل. لتضمين خط بعينه ضع ملف woff2 بجوار الصفحة وأضف src:url() في @font-face أدناه */
+@font-face{font-family:"QTV";src:local("SF Arabic"),local("IBM Plex Sans Arabic"),local("Noto Sans Arabic"),local("Cairo"),local("Tajawal"),local("Segoe UI");font-display:swap}
+:root{color-scheme:dark;--bg:#050506;--card:#1c1c1e;--card2:#2c2c2e;--tx:#fff;--tx2:rgba(235,235,245,.6);--ac:#0a84ff;--ok:#30d158;--bad:#ff453a;--solid:#2c2c2e;--tint:#0a84ff;--on-accent:#fff;--drop:rgba(0,0,0,.4);--rim:1}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html{background:var(--bg)}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--tx);font:500 16px/1.5 QTV,"SF Arabic","Noto Sans Arabic","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit}
+svg.i{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+svg.f{fill:currentColor;stroke:none}
+:focus-visible{outline:2px solid var(--ac);outline-offset:3px}
+
+/* مادة الزجاج: كل الكبسولات والدوائر. الحافة اللامعة تُرسم بالـcanvas فقط */
+.glass{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;padding:0;background:rgba(120,120,128,.26);-webkit-backdrop-filter:blur(24px) saturate(1.8);backdrop-filter:blur(24px) saturate(1.8);box-shadow:0 1px 3px var(--drop);cursor:pointer;transition:transform .3s cubic-bezier(.3,1.4,.5,1),background .2s,color .2s}
+.glass:active{transform:scale(.93)}
+.cap{height:44px;padding:0 16px;border-radius:22px;font-weight:600;font-size:15px}
+.circle{width:44px;height:44px;border-radius:50%}
+.circle.sm{width:36px;height:36px}
+.glass.on{background:rgba(10,132,255,.26);color:var(--ac)}
+.glass.tinted{background:var(--tint);color:var(--on-accent)}
+
+/* الهيدر: كبسولات عائمة. التدرّج العلوي الاحترافي (Progressive Top Blur) منقول حرفيًا من progressive-top-blur.md */
+/* ربط التوكنات: --bg موجود أعلاه ولم يُمس. --qf-top = نفس المسافة التي يبدأ بها شريط الكبسولات (.top). z-index الطبقة 9 أقل من 10 للكبسولات */
+:root { --qf-top: calc(env(safe-area-inset-top, 0px) + 12px); }
+
+/* No blanket background on any header. This independent non-interactive edge
+ * blends continuously into the document; each mask has a different radius. */
+.progressive-blur {
+  position: fixed; inset-inline: 0; top: 0;
+  height: calc(var(--qf-top) + 88px); z-index: 9; pointer-events: none;
+  --qf-fade: to bottom;
+  background: linear-gradient(var(--qf-fade), var(--bg), transparent);
+}
+.progressive-blur-bottom {
+  top: auto; bottom: 0; height: calc(108px + env(safe-area-inset-bottom));
+  --qf-fade: to top;
+}
+.progressive-blur i { display: none; position: absolute; inset: 0; }
+@supports ((backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px))) {
+  @supports ((mask-image: linear-gradient(black, transparent)) or (-webkit-mask-image: linear-gradient(black, transparent))) {
+    .progressive-blur { background: none; }
+    .progressive-blur i {
+      display: block; --qf-blur: 6px; --qf-from: 25%; --qf-to: 100%;
+      -webkit-backdrop-filter: blur(var(--qf-blur)) saturate(1.15);
+      backdrop-filter: blur(var(--qf-blur)) saturate(1.15);
+      -webkit-mask-image: linear-gradient(var(--qf-fade), black 0%, black var(--qf-from), transparent var(--qf-to));
+      mask-image: linear-gradient(var(--qf-fade), black 0%, black var(--qf-from), transparent var(--qf-to));
+    }
+    /* Bound the strong pass to its nonzero mask region. Two passes avoid
+       recursive multi-backdrop cost measured with five on software WebKit. */
+    .progressive-blur i:nth-child(2) { height: 70%; bottom: auto; --qf-blur: 22px; --qf-from: 0%; --qf-to: 100%; }
+    .progressive-blur-bottom i:nth-child(2) { top: auto; bottom: 0; }
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .progressive-blur { background: linear-gradient(var(--qf-fade), var(--bg) 25%, transparent); }
+  .progressive-blur i { display: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+.top{position:fixed;inset:0 0 auto;z-index:10;display:flex;justify-content:space-between;align-items:center;padding:calc(env(safe-area-inset-top,0px) + 12px) 16px 0;max-width:440px;margin:auto}
+.top .cap{cursor:default}
+.top .cap svg{color:var(--ac)}
+.st{cursor:default}
+.st i{width:9px;height:9px;border-radius:50%;background:var(--bad);box-shadow:0 0 0 3px rgba(255,69,58,.2)}
+.st[data-state=on] i{background:var(--ok);box-shadow:0 0 0 3px rgba(48,209,88,.2)}
+
+main{max-width:440px;margin:auto;padding:calc(env(safe-area-inset-top,0px) + 72px) 16px calc(env(safe-area-inset-bottom,0px) + 40px)}
+.cover{position:relative;width:min(62vw,244px);aspect-ratio:1;margin:10px auto 20px;border-radius:34px;overflow:hidden;display:grid;place-items:center;background:linear-gradient(150deg,#2b2b30,#0f0f11);box-shadow:0 26px 60px rgba(0,0,0,.65)}
+.cover svg{width:76px;height:76px;stroke-width:1.2;color:rgba(255,255,255,.5)}
+.cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.cover img[hidden]{display:none}
+h1{margin:0 6px 20px;font-size:17px;line-height:1.5;font-weight:600;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.card{background:var(--card);border-radius:30px;padding:18px 18px 20px}
+.seek{margin-bottom:14px}
+.times{display:flex;justify-content:space-between;margin-top:2px;font-size:12px;color:var(--tx2);font-variant-numeric:tabular-nums}
+.sl{position:relative;height:30px;display:flex;align-items:center;touch-action:none;cursor:pointer;flex:1}
+.sl .tk{position:relative;width:100%;height:6px;border-radius:3px;background:rgba(255,255,255,.18);transition:height .25s cubic-bezier(.3,1.4,.5,1)}
+.sl .fl{position:absolute;inset-block:0;right:0;width:calc(var(--p,0)*1%);border-radius:3px;background:#fff}
+.sl .kn{position:absolute;top:50%;right:calc(var(--p,0)*1%);width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.5);transform:translate(50%,-50%);transition:transform .25s cubic-bezier(.3,1.4,.5,1)}
+.sl.on .tk{height:12px}.sl.on .kn{transform:translate(50%,-50%) scale(1.45)}
+.sl.dim .fl,.sl.dim .kn{opacity:.4}
+.tr{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}
+.tr .circle{width:48px;height:48px}
+.tr .play{width:74px;height:74px;border-radius:50%;border:0;background:#fff;color:#000;display:grid;place-items:center;cursor:pointer;transition:transform .3s cubic-bezier(.3,1.4,.5,1)}
+.tr .play:active{transform:scale(.92)}.tr .play svg{width:30px;height:30px}
+.vol{display:flex;align-items:center;gap:10px}
+.vol .badge{height:30px;min-width:56px;padding:0 10px;border-radius:15px;font-size:13px;font-weight:600;cursor:default;font-variant-numeric:tabular-nums}
+
+.tools{display:flex;gap:10px;margin:16px 0 26px}
+.tools .cap{flex:1;height:52px;border-radius:26px;justify-content:center}
+.tools .circle{width:52px;height:52px}
+[aria-expanded=true]{background:rgba(120,120,128,.4)}
+
+.search{width:100%;height:50px;border-radius:25px;justify-content:flex-start;padding:0 16px;cursor:text;margin-bottom:12px}
+.search svg{color:var(--tx2)}
+.search input{flex:1;min-width:0;border:0;outline:0;background:none;font-size:16px}
+.search input::placeholder{color:var(--tx2)}
+.list{background:var(--card);border-radius:30px;padding:8px}
+.row{display:flex;align-items:center;gap:10px;width:100%;padding:12px 10px;border:0;border-radius:22px;background:none;text-align:start;cursor:pointer}
+.row.act{background:var(--card2)}
+.row .n{width:26px;text-align:center;font-size:14px;color:var(--tx2);flex:none}
+.row .tx{flex:1;min-width:0}
+.row b{display:block;font-size:16px;font-weight:600;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row small{display:block;font-size:12.5px;color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.star{width:40px;height:40px;border:0;border-radius:50%;background:none;display:grid;place-items:center;color:var(--tx2);cursor:pointer;flex:none}
+.star.f{color:#ffd60a}.star.f svg{fill:currentColor}
+.eq{display:flex;gap:2px;align-items:flex-end;height:14px;justify-content:center}
+.eq i{width:3px;height:100%;border-radius:2px;background:var(--ok);transform-origin:bottom;animation:eq .9s ease-in-out infinite alternate}
+.eq i:nth-child(2){animation-delay:-.3s}.eq i:nth-child(3){animation-delay:-.6s}
+.paused .eq i{animation-play-state:paused}
+@keyframes eq{from{transform:scaleY(.25)}to{transform:scaleY(1)}}
+.empty{padding:28px 16px;text-align:center;color:var(--tx2);font-size:14px}
+
+/* القائمة المنسدلة: مادة Regular كثيفة، بلا حافة لامعة */
+.menu{position:fixed;z-index:50;min-width:250px;max-width:calc(100vw - 24px);padding:6px;border-radius:20px;background:rgba(38,38,40,.9);-webkit-backdrop-filter:blur(48px) saturate(1.8);backdrop-filter:blur(48px) saturate(1.8);box-shadow:0 20px 56px rgba(0,0,0,.65),0 2px 10px rgba(0,0,0,.4);opacity:0;transform:scale(.4);transition:transform .42s cubic-bezier(.2,1.25,.35,1),opacity .16s}
+.menu.open{opacity:1;transform:none}
+.mi{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:6px 12px;border:0;border-radius:14px;background:none;text-align:start;cursor:pointer}
+.mi:hover,.mi:focus-visible{background:rgba(255,255,255,.1);outline:0}.mi:active{background:rgba(255,255,255,.16)}
+.mi span{flex:1;display:grid}.mi b{font-weight:500;font-size:16px}.mi small{font-size:12px;color:var(--tx2)}
+.mi .ck{width:18px;height:18px;color:var(--ac);stroke-width:2.4}
+.mi.acc{color:var(--ac)}
+.menu hr{border:0;height:.5px;margin:6px 12px;background:rgba(255,255,255,.16)}
+.mf{margin:2px 12px 6px;font-size:12px;line-height:1.6;color:var(--tx2)}
+
+.toast{position:fixed;inset-inline:0;margin-inline:auto;width:max-content;max-width:calc(100vw - 32px);bottom:calc(env(safe-area-inset-bottom,0px) + 22px);z-index:60;cursor:default;opacity:0;pointer-events:none;transform:translateY(14px) scale(.96);background:rgba(58,58,60,.85)}
+.toast.show{opacity:1;transform:none}
+
+/* === الحافة اللامعة: القواعد الثلاث حرفيًا من المواصفة 4.3 === */
+[data-qf-rim] > .qf-specular-rim{display:block;position:absolute;inset:0;width:100%;height:100%;border:0;padding:0;margin:0;border-radius:0;pointer-events:none;z-index:3;background:none;opacity:calc(clamp(0,var(--rim,1),1) * var(--qf-rim-layer,1) * var(--qf-rim-accessibility,1))}
+[data-qf-rim="nested"] > .qf-specular-rim{--qf-rim-layer:.85}
+@media (prefers-reduced-transparency:reduce){
+ :root{--qf-rim-accessibility:.5}
+ .glass[data-qf-rim]{background:var(--solid);-webkit-backdrop-filter:none;backdrop-filter:none}
+ .glass.tinted[data-qf-rim]{background:var(--tint);color:var(--on-accent)}
+ .menu{background:var(--solid);-webkit-backdrop-filter:none;backdrop-filter:none}
+}
+@media (prefers-reduced-motion:reduce){*{transition-duration:.01ms!important;animation:none!important}}
+</style>
+</head>
+<body>
+<!-- أيقونات SVG مدمجة (بلا أي اعتماد خارجي) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-note" viewBox="0 0 24 24"><path d="M9 18V6l10-2v12"/><circle cx="7" cy="18" r="2.2"/><circle cx="17" cy="16" r="2.2"/></symbol>
+<symbol id="i-book" viewBox="0 0 24 24"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H18v15H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H18v-3M10 3v6l1.8-1.3L13.6 9V3"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M6.8 5.5 L18.1 12 L6.8 18.5 Z" fill="currentColor" stroke="currentColor" stroke-linejoin="round" stroke-width="3"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.3" y="4" width="4.4" height="16" rx="1.7"/><rect x="13.3" y="4" width="4.4" height="16" rx="1.7"/></symbol>
+<symbol id="i-prev" viewBox="0 0 24 24"><path d="M21.25 6.6 L13.45 12 L21.25 17.4 Z M10.55 6.6 L2.75 12 L10.55 17.4 Z" fill="currentColor" stroke="currentColor" stroke-linejoin="round" stroke-width="2.2"/></symbol>
+<symbol id="i-next" viewBox="0 0 24 24"><path d="M2.75 6.6 L10.55 12 L2.75 17.4 Z M13.45 6.6 L21.25 12 L13.45 17.4 Z" fill="currentColor" stroke="currentColor" stroke-linejoin="round" stroke-width="2.2"/></symbol>
+<symbol id="i-shuffle" viewBox="0 0 24 24"><g stroke-width="2.1"><path d="M3 17H6C9.8 17 10.2 7 14 7H20"/><path d="M3 7H6C7.254 7 8.138 8.089 8.896 9.548"/><path d="M11.104 14.452C11.862 15.911 12.746 17 14 17H20"/><path d="M17.8 4.2 20.6 7 17.8 9.8"/><path d="M17.8 14.2 20.6 17 17.8 19.8"/></g></symbol>
+<symbol id="i-repeat" viewBox="0 0 24 24"><g stroke-width="2.1"><path d="M3.5 12.5V11A4 4 0 0 1 7.5 7H20.5"/><path d="M17.5 4 20.5 7 17.5 10"/><path d="M20.5 11.5V13A4 4 0 0 1 16.5 17H3.5"/><path d="M6.5 14 3.5 17 6.5 20"/></g></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a7 7 0 0 0 10.7 10.7z"/></symbol>
+<symbol id="i-timer" viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4.3l2.6 1.6M9.5 2.5h5"/></symbol>
+<symbol id="i-xc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9 9l6 6M15 9l-6 6"/></symbol>
+<symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 17.9 8.3 4.9 4.9 0 0 1 17.5 18M12 20v-8M8.8 14.8l3.2-3.2 3.2 3.2"/></symbol>
+<symbol id="i-save" viewBox="0 0 24 24"><path d="M12 4v10M8 10.5l4 4 4-4M5 17v1.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V17"/></symbol>
+<symbol id="i-temp" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M10.2 8.8v6.4l5-3.2z"/></symbol>
+<symbol id="i-files" viewBox="0 0 24 24"><path d="M3.5 7A1.5 1.5 0 0 1 5 5.5h4l2 2.5h8A1.5 1.5 0 0 1 20.5 9.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/></symbol>
+<symbol id="i-spk" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5l5 4v-13l-5 4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></symbol>
+<symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5l5 4v-13l-5 4zM16 9.5l5 5M21 9.5l-5 5"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
+<symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9 6.8 19.7l1-5.9L3.5 9.7l5.9-.8z"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+<symbol id="i-ud" viewBox="0 0 24 24"><path d="M8 10l4-4 4 4M8 14l4 4 4-4"/></symbol>
+</defs></svg>
+
+<div class="progressive-blur progressive-blur-top" aria-hidden="true"><i></i><i></i></div>
+<header class="top">
+  <div class="glass cap"><svg class="i"><use href="#i-note"/></svg><span>تلفاز القرآن الكريم</span></div>
+  <div class="glass circle sm st" id="status" data-state="off" role="status" aria-label="غير متصل" title="غير متصل"><i></i></div>
+</header>
+
+<main>
+  <div class="cover" id="coverBox"><svg class="i"><use href="#i-book"/></svg><img id="cover" alt="" hidden onload="this.hidden=false" onerror="this.hidden=true"></div>
+  <h1 id="title"></h1>
+
+  <section class="card" aria-label="التحكم في التشغيل">
+    <div class="seek">
+      <div class="sl" id="seek" role="slider" tabindex="0" aria-label="موضع التشغيل" aria-valuemin="0" aria-valuemax="100"><div class="tk"><div class="fl"></div><div class="kn"></div></div></div>
+      <div class="times"><span id="tNow">00:23</span><span id="tAll">04:12</span></div>
+    </div>
+    <div class="tr">
+      <button class="glass circle" id="shuffle" aria-label="تشغيل عشوائي" aria-pressed="false"><svg class="i"><use href="#i-shuffle"/></svg></button>
+      <button class="glass circle" id="prev" aria-label="المقطع السابق"><svg class="i f"><use href="#i-prev"/></svg></button>
+      <button class="play" id="play" aria-label="تشغيل"><svg class="i f"><use href="#i-play"/></svg></button>
+      <button class="glass circle" id="next" aria-label="المقطع التالي"><svg class="i f"><use href="#i-next"/></svg></button>
+      <button class="glass circle" id="repeat" aria-label="تكرار" aria-pressed="false"><svg class="i"><use href="#i-repeat"/></svg></button>
+    </div>
+    <div class="vol">
+      <button class="glass circle sm" id="mute" aria-label="كتم الصوت" aria-pressed="false"><svg class="i"><use href="#i-spk"/></svg></button>
+      <div class="sl" id="volume" role="slider" tabindex="0" aria-label="مستوى الصوت" aria-valuemin="0" aria-valuemax="100"><div class="tk"><div class="fl"></div><div class="kn"></div></div></div>
+      <span class="glass cap badge" id="vPct" aria-live="polite">63%</span>
+    </div>
+  </section>
+
+  <div class="tools">
+    <button class="glass circle" id="night" aria-label="نمط الاستماع الليلي" aria-pressed="false" title="نمط الاستماع الليلي"><svg class="i"><use href="#i-moon"/></svg></button>
+    <button class="glass cap" id="sleep" aria-haspopup="menu" aria-expanded="false" aria-label="مؤقت النوم"><svg class="i"><use href="#i-timer"/></svg><span id="sleepLbl">مؤقت النوم</span><svg class="i" style="width:16px;height:16px;opacity:.6"><use href="#i-ud"/></svg></button>
+    <button class="glass cap tinted" id="send" aria-haspopup="menu" aria-expanded="false"><svg class="i"><use href="#i-cloud"/></svg><span>إرسال تلاوة</span></button>
+  </div>
+
+  <label class="glass cap search"><svg class="i"><use href="#i-search"/></svg><input id="q" type="search" placeholder="ابحث باسم السورة، القارئ…" autocomplete="off" enterkeyhint="search"></label>
+  <section class="list" id="list" aria-label="قائمة السور"></section>
+</main>
+
+<input type="file" id="files" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac" multiple hidden>
+<div class="glass cap toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+/* ===== الحافة اللامعة (rim): نسخة JS حرفية من specular-rim.ts + rim.ts بلا أي تغيير في الثوابت ===== */
+const IDENTITY=[1,0,0,1];
+function multiply(a,b){return [a[0]*b[0]+a[2]*b[1],a[1]*b[0]+a[3]*b[1],a[0]*b[2]+a[2]*b[3],a[1]*b[2]+a[3]*b[3]];}
+function intensity(nx,ny){const dot=-(nx+ny)/Math.SQRT2;return .06+.54*Math.max(0,dot)**6+.28*Math.max(0,-dot)**6;}
+function boundary(x,y,w,h,radius){
+  const r=Math.max(0,Math.min(radius,w/2,h/2));
+  const px=x-w/2,py=y-h/2,qx=Math.abs(px)-(w/2-r),qy=Math.abs(py)-(h/2-r);
+  const ox=Math.max(qx,0),oy=Math.max(qy,0),length=Math.hypot(ox,oy);
+  const distance=Math.min(Math.max(qx,qy),0)+length-r;
+  const nx=length>0?Math.sign(px)*ox/length:qx>qy?Math.sign(px):0;
+  const ny=length>0?Math.sign(py)*oy/length:qx>qy?0:Math.sign(py);
+  return {distance,nx,ny};
+}
+function sampleRim(x,y,w,h,r,m=IDENTITY,dpr=1){
+  const {distance,nx,ny}=boundary(x,y,w,h,r);
+  const det=m[0]*m[3]-m[1]*m[2];
+  if(Math.abs(det)<1e-8)return {coverage:0,intensity:0};
+  const sx=(m[3]*nx-m[1]*ny)/det,sy=(-m[2]*nx+m[0]*ny)/det;
+  const norm=Math.hypot(sx,sy);
+  if(!norm)return {coverage:0,intensity:0};
+  const d=distance/norm,aa=1/dpr;
+  const coverage=Math.max(0,Math.min(1,.5-(Math.abs(d+.5)-.5)/aa));
+  return {coverage,intensity:intensity(sx/norm,sy/norm)};
+}
+function rasterRim(w,h,r,m=IDENTITY,dpr=1){
+  const scale=Math.max(Math.hypot(m[0],m[1]),Math.hypot(m[2],m[3]),.01);
+  const pw=Math.max(1,Math.ceil(w*dpr*scale-1e-4)),ph=Math.max(1,Math.ceil(h*dpr*scale-1e-4));
+  const pixels=new Uint8ClampedArray(pw*ph*4);
+  const det=Math.abs(m[0]*m[3]-m[1]*m[2]);
+  if(det<1e-8)return {pixels,width:pw,height:ph};
+  const inverseBound=Math.hypot(...m)/det;
+  const band=(1+1/dpr)*inverseBound;
+  const radius=Math.max(0,Math.min(r,w/2,h/2));
+  for(let row=0;row<ph;row++){
+    const y=(row+.5)*h/ph,dy=Math.max(radius-y,y-(h-radius),0);
+    const outer=radius-Math.sqrt(Math.max(0,(radius+band)**2-dy*dy));
+    const inner=Math.max(band,radius-Math.sqrt(Math.max(0,Math.max(0,radius-band)**2-dy*dy)));
+    const full=y<band||y>h-band||dy>Math.max(0,radius-band);
+    const left=Math.max(0,Math.floor(outer*pw/w));
+    const leftEnd=Math.min(pw,Math.ceil(inner*pw/w));
+    const right=Math.max(leftEnd,Math.floor((w-inner)*pw/w));
+    const rightEnd=Math.min(pw,Math.ceil((w-outer)*pw/w));
+    for(let col=full?0:left;col<(full?pw:rightEnd);col++){
+      if(!full&&col>=leftEnd&&col<right){col=right-1;continue;}
+      const s=sampleRim((col+.5)*w/pw,y,w,h,radius,m,dpr);
+      if(!s.coverage)continue;
+      const at=(row*pw+col)*4;
+      pixels[at]=pixels[at+1]=pixels[at+2]=255;
+      pixels[at+3]=Math.round(255*s.coverage*s.intensity);
+    }
+  }
+  return {pixels,width:pw,height:ph};
+}
+/* قائمة opt-in بالاسم: الكبسولات والدوائر وشارة النسبة فقط. لا بطاقات ولا قوائم ولا نصوص */
+const TARGET='.glass.cap,.glass.circle';
+function angle(value){const n=parseFloat(value)||0;return value.endsWith('turn')?n*2*Math.PI:value.endsWith('rad')?n:n*Math.PI/180;}
+function linear(element){
+  let result=IDENTITY;
+  for(let node=element;node;node=node.parentElement){
+    const style=getComputedStyle(node),transform=new DOMMatrix(style.transform==='none'?undefined:style.transform);
+    const values=style.scale&&style.scale!=='none'?style.scale.split(/\s+/).map(Number):[1];
+    const rotation=angle(style.rotate||'0'),c=Math.cos(rotation),s=Math.sin(rotation);
+    const local=multiply([c,s,-s,c],multiply([values[0],0,0,values[1]??values[0]],[transform.a,transform.b,transform.c,transform.d]));
+    result=multiply(local,result);
+  }
+  return result;
+}
+function observeRims(){
+  const owners=new Map();let stopped=false,animationFrame=0;
+  function draw(element,owner){
+    if(!element.isConnected||!element.getClientRects().length)return;
+    const style=getComputedStyle(element);
+    const w=parseFloat(style.width)||element.offsetWidth,h=parseFloat(style.height)||element.offsetHeight;
+    if(w<=0||h<=0)return;
+    const radius=style.borderTopLeftRadius;
+    const r=Math.min(w/2,h/2,radius.endsWith('%')?parseFloat(radius)*Math.min(w,h)/100:parseFloat(radius)||0);
+    const m=linear(element),dpr=devicePixelRatio||1;
+    const key=[w,h,r,dpr,...m].map(n=>n.toFixed(5)).join('|');
+    if(key===owner.key)return;
+    const frame=rasterRim(w,h,r,m,dpr);
+    owner.canvas.width=frame.width;owner.canvas.height=frame.height;
+    const context=owner.canvas.getContext('2d');
+    if(!context)return;
+    context.putImageData(new ImageData(frame.pixels,frame.width,frame.height),0,0);
+    owner.key=key;
+  }
+  function refresh(){if(!stopped)owners.forEach((owner,element)=>draw(element,owner));}
+  const resize=new ResizeObserver(entries=>{for(const entry of entries){const element=entry.target,owner=owners.get(element);if(owner)draw(element,owner);}});
+  function discover(){
+    for(const [element,owner] of owners)if(!element.isConnected||!element.matches(TARGET)){resize.unobserve(element);owner.canvas.remove();element.removeAttribute('data-qf-rim');owners.delete(element);}
+    document.querySelectorAll(TARGET).forEach(element=>{
+      const existing=owners.get(element);
+      if(existing){if(existing.canvas.parentElement!==element)element.append(existing.canvas);return;}
+      const canvas=document.createElement('canvas');canvas.className='qf-specular-rim';canvas.setAttribute('aria-hidden','true');
+      element.setAttribute('data-qf-rim',element.matches('.lg-tab-lens,.lg-segmented-thumb,.seg [aria-selected=true],.mini .on')?'nested':'single');
+      element.append(canvas);const owner={canvas,key:''};owners.set(element,owner);resize.observe(element);draw(element,owner);
+    });
+  }
+  const mutation=new MutationObserver(records=>{
+    if(stopped)return;
+    let structural=false;const dirty=new Set();
+    for(const record of records){
+      const target=record.target;
+      if(target instanceof HTMLCanvasElement)continue;
+      if(record.type==='childList'){
+        if([...record.addedNodes,...record.removedNodes].some(n=>!(n instanceof HTMLCanvasElement)))structural=true;
+      }else if(target instanceof HTMLElement){
+        if(record.attributeName==='class'||record.attributeName==='aria-selected')structural=true;
+        for(const element of owners.keys())if(element===target||target.contains(element))dirty.add(element);
+      }
+    }
+    if(structural)discover();
+    for(const element of dirty){const owner=owners.get(element);if(owner)draw(element,owner);}
+  });
+  mutation.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['style','class','aria-selected','hidden','dir']});
+  const animated=new Set();
+  function animate(){
+    animationFrame=0;if(stopped)return;
+    let active=false;
+    for(const [element,owner] of owners){
+      let moving=false;
+      for(let node=element;node;node=node.parentElement){if(node.getAnimations().some(a=>a.playState==='running')){moving=true;break;}}
+      if(moving||animated.has(element))draw(element,owner);
+      if(moving){animated.add(element);active=true;}else animated.delete(element);
+    }
+    if(active)animationFrame=requestAnimationFrame(animate);
+  }
+  function wake(){if(!animationFrame)animationFrame=requestAnimationFrame(animate);}
+  document.addEventListener('transitionrun',wake,true);document.addEventListener('animationstart',wake,true);
+  for(const name of ['transitionend','transitioncancel','animationend','animationcancel'])document.addEventListener(name,refresh,true);
+  addEventListener('resize',refresh);document.fonts?.ready.then(()=>{if(!stopped){discover();refresh();}});
+  discover();
+  return ()=>{
+    stopped=true;cancelAnimationFrame(animationFrame);resize.disconnect();mutation.disconnect();
+    document.removeEventListener('transitionrun',wake,true);document.removeEventListener('animationstart',wake,true);removeEventListener('resize',refresh);
+    for(const name of ['transitionend','transitioncancel','animationend','animationcancel'])document.removeEventListener(name,refresh,true);
+    owners.forEach((owner,element)=>{owner.canvas.remove();element.removeAttribute('data-qf-rim');});owners.clear();
+  };
+}
+
+/* ===== واجهة الريموت المربوطة بمنظومة التلفاز الحقيقية ===== */
+let T=[];
+const S={
+  play:false,
+  shuf:false,
+  rep:false,
+  repMode:'ALL',
+  vol:100,
+  mute:false,
+  night:false,
+  sleep:'off',
+  mode:(function(){try{return localStorage.getItem('qtv_cast_mode')==='temp'?'temp':'save';}catch(_){return 'save';}})(),
+  pos:0,
+  dur:0,
+  cur:null,
+  title:'',
+  subtitle:'',
+  free:'—',
+  canSave:true
+};
+let activeCoverKey='',lastSeekAt=0,lastVolAt=0,lastToggleAt=0,searchTimer=0,uploading=false;
+
+const $=s=>document.querySelector(s);
+const emit=(type,value)=>document.dispatchEvent(new CustomEvent('qtv',{detail:{type,value}}));
+const fmt=s=>{const n=Math.max(0,Math.floor(s||0));const h=Math.floor(n/3600),m=Math.floor((n%3600)/60),sec=n%60;return h>0?(String(h)+':'+String(m).padStart(2,'0')+':'+String(sec).padStart(2,'0')):(String(m).padStart(2,'0')+':'+String(sec).padStart(2,'0'));};
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const icon=(n,c='')=>`<svg class="i ${'$'}{c}"><use href="#i-${'$'}{n}"/></svg>`;
+const setUse=(b,n)=>b.querySelector('use').setAttribute('href','#i-'+n);
+let tt;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('show'),2400);}
+function flag(el,on){el.classList.toggle('on',!!on);el.setAttribute('aria-pressed',!!on);}
+function setOnline(on){const s=$('#status');s.dataset.state=on?'on':'off';const t=on?'متصل بالتلفاز':'غير متصل';s.setAttribute('aria-label',t);s.title=t;}
+function fmtBytes(b){if(!(b>0))return 'غير متاح';const gb=b/(1024*1024*1024);return gb>=1?gb.toFixed(1)+' GB':Math.max(1,Math.round(b/(1024*1024)))+' MB';}
+
+async function cmd(action,params={}){
+  try{
+    const usp=new URLSearchParams({action});
+    for(const [k,v] of Object.entries(params)){if(v!==undefined&&v!==null)usp.set(k,String(v));}
+    const r=await fetch('/api/command?'+usp.toString(),{cache:'no-store'});
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    setOnline(true);
+    return await r.json();
+  }catch(_){
+    setOnline(false);
+    return null;
+  }
+}
+
+/* المقابض: شريط بفلسفة آبل. يتسع عند اللمس ويكبر المقبض */
+function slider(el,set){
+  const at=e=>{const b=el.getBoundingClientRect();return b.width>0?Math.min(1,Math.max(0,(b.right-e.clientX)/b.width)):0;};
+  el.addEventListener('pointerdown',e=>{el.setPointerCapture(e.pointerId);el.classList.add('on');set(at(e),false);});
+  el.addEventListener('pointermove',e=>{if(el.classList.contains('on'))set(at(e),false);});
+  el.addEventListener('pointerup',e=>{if(el.classList.contains('on')){el.classList.remove('on');set(at(e),true);}});
+  el.addEventListener('pointercancel',()=>el.classList.remove('on'));
+  el.addEventListener('keydown',e=>{const d={ArrowLeft:.05,ArrowUp:.05,ArrowRight:-.05,ArrowDown:-.05}[e.key];if(d){e.preventDefault();set(Math.min(1,Math.max(0,+el.getAttribute('aria-valuenow')/100+d)),true);}});
+}
+function paint(el,v){el.style.setProperty('--p',Math.min(100,Math.max(0,(v||0)*100)));el.setAttribute('aria-valuenow',Math.round(Math.min(1,Math.max(0,v||0))*100));}
+function renderSeek(){const pct=S.dur>0?Math.min(1,Math.max(0,S.pos/S.dur)):0;paint($('#seek'),pct);$('#tNow').textContent=fmt(S.pos);$('#tAll').textContent=fmt(S.dur);}
+function renderVol(){paint($('#volume'),S.vol/100);$('#vPct').textContent=S.vol+'%';$('#volume').classList.toggle('dim',S.mute);setUse($('#mute'),S.mute||!S.vol?'mute':'spk');flag($('#mute'),S.mute);}
+function renderPlaybackButtons(){
+  setUse($('#play'),S.play?'pause':'play');
+  $('#play').setAttribute('aria-label',S.play?'إيقاف مؤقت':'تشغيل');
+  $('#list').classList.toggle('paused',!S.play);
+  flag($('#shuffle'),S.shuf);
+  flag($('#repeat'),S.rep);
+  const repLabel=S.repMode==='ONE'?'تكرار السورة الحالية':S.repMode==='ALL'?'تكرار القائمة':'التكرار متوقف';
+  $('#repeat').setAttribute('aria-label',repLabel);
+  $('#repeat').title=repLabel;
+  flag($('#night'),S.night);
+}
+function updateCoverForTrack(track){
+  const img=$('#cover');
+  const key=track?(String(track.id)+'|'+String(track.filePath||'')+'|'+String(track.sizeBytes||0)):'';
+  if(key===activeCoverKey)return;
+  activeCoverKey=key;
+  img.hidden=true;
+  if(!track){img.removeAttribute('src');return;}
+  img.src='/api/artwork?id='+encodeURIComponent(track.id)+'&v='+encodeURIComponent(String(track.sizeBytes||0))+'&t='+Date.now();
+}
+
+slider($('#seek'),(v,end)=>{
+  lastSeekAt=Date.now();
+  S.pos=v*S.dur;
+  renderSeek();
+  if(end){
+    const targetMs=Math.round(S.pos*1000);
+    emit('seek',Math.round(S.pos));
+    cmd('seek',{posMs:targetMs}).then(()=>setTimeout(pollStatus,220));
+  }
+});
+slider($('#volume'),(v,end)=>{
+  lastVolAt=Date.now();
+  S.vol=Math.round(v*100);
+  if(S.mute&&S.vol)S.mute=false;
+  renderVol();
+  if(end){
+    emit('volume',S.vol);
+    cmd('set_volume',{vol:S.vol});
+  }
+});
+
+/* أزرار التشغيل */
+$('#play').onclick=()=>{lastToggleAt=Date.now();S.play=!S.play;renderPlaybackButtons();emit(S.play?'play':'pause');cmd('play_pause').then(()=>setTimeout(pollStatus,180));};
+$('#prev').onclick=()=>{emit('prev');cmd('prev').then(()=>setTimeout(pollStatus,220));};
+$('#next').onclick=()=>{emit('next');cmd('next').then(()=>setTimeout(pollStatus,220));};
+$('#shuffle').onclick=()=>{lastToggleAt=Date.now();S.shuf=!S.shuf;renderPlaybackButtons();emit('shuffle',S.shuf);cmd('toggle_shuffle').then(()=>setTimeout(pollStatus,180));};
+$('#repeat').onclick=async()=>{
+  lastToggleAt=Date.now();
+  const res=await cmd('toggle_repeat');
+  if(res&&res.repeatMode){
+    S.repMode=res.repeatMode;
+    S.rep=S.repMode!=='OFF';
+  }else{
+    S.rep=!S.rep;
+    S.repMode=S.rep?'ALL':'OFF';
+  }
+  renderPlaybackButtons();
+  emit('repeat',S.rep);
+  toast(S.repMode==='ONE'?'تكرار السورة الحالية':S.repMode==='ALL'?'تكرار القائمة':'تم إيقاف التكرار');
+};
+$('#mute').onclick=()=>{lastVolAt=Date.now();S.mute=!S.mute;if(!S.mute&&S.vol===0)S.vol=70;renderVol();emit('mute',S.mute);cmd('toggle_mute').then(()=>setTimeout(pollStatus,180));};
+$('#night').onclick=()=>{lastToggleAt=Date.now();S.night=!S.night;renderPlaybackButtons();toast(S.night?'تم تفعيل نمط الاستماع الليلي':'تم إيقاف نمط الاستماع الليلي');emit('night',S.night);cmd('toggle_night').then(()=>setTimeout(pollStatus,180));};
+
+/* القوائم المنسدلة الفعلية: تنبثق من نقطة الزر بحركة نابضة */
+let M=null;
+function closeMenu(){if(!M)return;const m=M;M=null;m.el.classList.remove('open');m.btn.setAttribute('aria-expanded','false');setTimeout(()=>m.el.remove(),200);}
+function menu(btn,items,foot,pick){
+  if(M){const same=M.btn===btn;closeMenu();if(same)return;}
+  const el=document.createElement('div');el.className='menu';el.setAttribute('role','menu');
+  el.innerHTML=items.map(x=>x.sep?'<hr>':`<button class="mi${'$'}{x.acc?' acc':''}" data-v="${'$'}{x.v}" role="${'$'}{x.c===undefined?'menuitem':'menuitemradio'}"${'$'}{x.c===undefined?'':` aria-checked="${'$'}{!!x.c}"`}>${'$'}{icon(x.i)}<span><b>${'$'}{x.t}</b>${'$'}{x.s?`<small>${'$'}{x.s}</small>`:''}</span>${'$'}{x.c?icon('check','ck'):''}</button>`).join('')+(foot?`<p class="mf">${'$'}{foot}</p>`:'');
+  document.body.append(el);
+  const r=btn.getBoundingClientRect(),w=el.offsetWidth,h=el.offsetHeight,vw=innerWidth,vh=innerHeight;
+  const left=Math.min(Math.max(12,r.right-w),vw-w-12);
+  const up=r.bottom+8+h>vh-12&&r.top-8-h>12;
+  el.style.left=left+'px';el.style.top=(up?r.top-8-h:r.bottom+8)+'px';
+  el.style.transformOrigin=`${'$'}{r.left+r.width/2-left}px ${'$'}{up?h:0}px`;
+  btn.setAttribute('aria-expanded','true');M={el,btn};
+  requestAnimationFrame(()=>el.classList.add('open'));
+  el.querySelector('.mi[aria-checked=true],.mi')?.focus({preventScroll:true});
+  el.addEventListener('click',e=>{const b=e.target.closest('.mi');if(!b)return;closeMenu();pick(b.dataset.v);});
+}
+addEventListener('pointerdown',e=>{if(M&&!M.el.contains(e.target)&&!M.btn.contains(e.target))closeMenu();},true);
+addEventListener('keydown',e=>{if(e.key==='Escape'&&M){const b=M.btn;closeMenu();b.focus();}else if(M&&(e.key==='ArrowDown'||e.key==='ArrowUp')){e.preventDefault();const L=[...M.el.querySelectorAll('.mi')],i=L.indexOf(document.activeElement);L[(i+(e.key==='ArrowDown'?1:-1)+L.length)%L.length].focus();}});
+addEventListener('resize',closeMenu);addEventListener('scroll',closeMenu,{passive:true});
+
+/* مؤقت النوم: قائمة اختيار منبثقة (Pop-Up) تعرض القيمة الحالية على الزر */
+const SL={off:['إيقاف المؤقت','مؤقت النوم'],15:['بعد 15 دقيقة','15 د'],30:['بعد 30 دقيقة','30 د'],45:['بعد 45 دقيقة','45 د'],60:['بعد ساعة','ساعة']};
+function renderSleep(remainingSec){
+  if(S.sleep==='off'){
+    $('#sleepLbl').textContent=SL.off[1];
+    $('#sleep').classList.remove('on');
+  }else if(remainingSec>0){
+    const minsLeft=Math.max(1,Math.ceil(remainingSec/60));
+    $('#sleepLbl').textContent=minsLeft+' د';
+    $('#sleep').classList.add('on');
+  }else{
+    $('#sleepLbl').textContent=(SL[S.sleep]?SL[S.sleep][1]:(S.sleep+' د'));
+    $('#sleep').classList.add('on');
+  }
+}
+$('#sleep').onclick=e=>menu(e.currentTarget,[
+  {v:'off',t:SL.off[0],i:'xc',c:S.sleep==='off'},{sep:1},
+  ...['15','30','45','60'].map(k=>({v:k,t:SL[k][0],i:'timer',c:S.sleep===k}))],'',v=>{
+  lastToggleAt=Date.now();
+  S.sleep=v;
+  renderSleep(v==='off'?0:+v*60);
+  toast(v==='off'?'تم إيقاف مؤقت النوم':'سيتوقف التشغيل '+SL[v][0]);
+  emit('sleep',v==='off'?0:+v);
+  cmd('set_timer',{mins:v==='off'?'null':v}).then(()=>setTimeout(pollStatus,200));
+});
+
+/* إرسال الصوتيات: وضع الحفظ + اختيار الملفات */
+$('#send').onclick=e=>menu(e.currentTarget,[
+  {v:'save',t:'تشغيل + حفظ',s:S.canSave?'Download/Quran TV':'يتطلب إذن التخزين على التلفاز',i:'save',c:S.mode==='save'},
+  {v:'temp',t:'تشغيل مؤقت فقط',s:'بدون حفظ على التلفاز',i:'temp',c:S.mode==='temp'},{sep:1},
+  {v:'files',t:'اختيار ملفات…',i:'files',acc:1}],
+  `المتاح: <bdi>${'$'}{esc(S.free)}</bdi>. يُحفظ بنفس الاسم والغلاف.`,v=>{
+  if(v==='files'){$('#files').click();return;}
+  S.mode=v;
+  try{localStorage.setItem('qtv_cast_mode',v);}catch(_){}
+  toast(v==='save'?'سيتم الحفظ في Download/Quran TV':'تشغيل مؤقت دون حفظ');
+  emit('upload-mode',v);
+});
+
+function sendSingleFile(file,playNow,idx,total){
+  return new Promise((resolve,reject)=>{
+    const xhr=new XMLHttpRequest();
+    const url='/api/cast_audio?filename='+encodeURIComponent(file.name)+'&mode='+encodeURIComponent(S.mode)+'&playNow='+(playNow?'true':'false');
+    xhr.open('POST',url,true);
+    xhr.setRequestHeader('Content-Type',file.type||'application/octet-stream');
+    xhr.upload.onprogress=ev=>{
+      if(ev.lengthComputable&&ev.total>0){
+        const pct=Math.min(100,Math.round((ev.loaded/ev.total)*100));
+        toast(total>1?('جاري الإرسال ('+(idx+1)+'/'+total+') — '+pct+'%'):('جاري الإرسال إلى التلفاز — '+pct+'%'));
+      }
+    };
+    xhr.onload=()=>{
+      if(xhr.status>=200&&xhr.status<300){
+        try{resolve(JSON.parse(xhr.responseText||'{}'));}catch(_){resolve({status:'success'});}
+      }else{
+        reject(new Error('HTTP '+xhr.status));
+      }
+    };
+    xhr.onerror=()=>reject(new Error('network'));
+    xhr.send(file);
+  });
+}
+
+async function uploadFilesQueue(fileList){
+  if(uploading||!fileList.length)return;
+  uploading=true;
+  let lastRes=null,okCount=0;
+  try{
+    for(let i=0;i<fileList.length;i++){
+      const res=await sendSingleFile(fileList[i],i===0,i,fileList.length);
+      if(res&&res.status==='success'){okCount++;lastRes=res;}
+      else throw new Error((res&&res.message)||'فشل الإرسال');
+    }
+    if(lastRes&&lastRes.warning){
+      toast(lastRes.warning);
+    }else if(okCount>1){
+      toast(S.mode==='save'?'تم حفظ وتشغيل '+okCount+' ملفات على التلفاز':'تم إرسال '+okCount+' ملفات للتشغيل المؤقت');
+    }else if(lastRes){
+      toast(lastRes.savedPermanently?('تم الحفظ والتشغيل في '+(lastRes.savedFolder||'Download/Quran TV')):'تم الإرسال للتشغيل المؤقت');
+    }
+    activeCoverKey='';
+    setTimeout(()=>{pollStatus();loadTracks();},150);
+    setTimeout(()=>{pollStatus();loadTracks();},650);
+    setTimeout(()=>{pollStatus();loadTracks();},1500);
+  }catch(_){
+    toast('تعذر إرسال الملف إلى التلفاز');
+  }finally{
+    uploading=false;
+  }
+}
+
+$('#files').onchange=e=>{const f=[...e.target.files];if(f.length){emit('files',{files:f,mode:S.mode});uploadFilesQueue(f);}e.target.value='';};
+
+/* البحث وقائمة السور */
+function renderList(){
+  const q=$('#q').value.trim().toLowerCase(),L=T.filter(x=>!q||(x.t+' '+x.s).toLowerCase().includes(q));
+  $('#list').innerHTML=L.length?L.map((x,idx)=>`<div class="row${'$'}{x.id===S.cur?' act':''}" data-id="${'$'}{esc(x.id)}" role="button" tabindex="0"><span class="n">${'$'}{x.id===S.cur?'<span class="eq"><i></i><i></i><i></i></span>':(idx+1)}</span><span class="tx"><b>${'$'}{esc(x.t)}</b>${'$'}{x.id===S.cur&&x.s?`<small>${'$'}{esc(x.s)}</small>`:''}</span><button class="star${'$'}{x.f?' f':''}" data-star="${'$'}{esc(x.id)}" aria-label="المفضلة" aria-pressed="${'$'}{!!x.f}">${'$'}{icon('star')}</button></div>`).join(''):'<p class="empty">لا توجد تلاوات مطابقة أو القائمة فارغة.</p>';
+}
+function showTrack(){
+  const x=T.find(y=>y.id===S.cur);
+  $('#title').textContent=(x&&x.t)||S.title||'لا يوجد مقطع قيد التشغيل';
+}
+$('#q').oninput=()=>{
+  renderList();
+  const q=$('#q').value;
+  emit('search',q);
+  clearTimeout(searchTimer);
+  searchTimer=setTimeout(()=>cmd('search',{q}),180);
+};
+$('#list').onclick=e=>{
+  const s=e.target.closest('[data-star]');
+  if(s){
+    const sid=s.dataset.star,x=T.find(y=>y.id===sid);
+    if(!x)return;
+    x.f=x.f?0:1;
+    renderList();
+    emit('favorite',{id:x.id,on:!!x.f});
+    cmd('toggle_favorite',{path:x.path||x.id,id:x.id});
+    return;
+  }
+  const r=e.target.closest('.row');
+  if(r){
+    const id=r.dataset.id,x=T.find(y=>y.id===id);
+    S.cur=id;
+    if(x){S.title=x.t;S.subtitle=x.s;updateCoverForTrack({id:x.id,filePath:x.path,sizeBytes:x.sizeBytes});}
+    showTrack();
+    renderList();
+    emit('select',id);
+    cmd('play_track',{id}).then(()=>setTimeout(pollStatus,220));
+  }
+};
+$('#list').onkeydown=e=>{if((e.key==='Enter'||e.key===' ')&&e.target.classList.contains('row')){e.preventDefault();e.target.click();}};
+
+async function pollStatus(){
+  try{
+    const r=await fetch('/api/status',{cache:'no-store'});
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    const d=await r.json();
+    setOnline(true);
+    const now=Date.now();
+    const tr=d.currentTrack||null;
+    S.cur=tr?tr.id:null;
+    S.title=tr?(tr.title||tr.surahNameArabic||''):'';
+    S.subtitle=tr?(tr.reciterOrSubtitle||tr.reciterName||''):'';
+    S.canSave=d.canSaveToDownloads!==false;
+    S.free=fmtBytes(d.availableSpaceBytes);
+    if(now-lastToggleAt>800){
+      S.play=!!d.isPlaying;
+      S.shuf=!!d.isShuffle;
+      S.repMode=d.repeatMode||'OFF';
+      S.rep=S.repMode!=='OFF';
+      S.night=!!d.isNightMode;
+      const sm=d.sleepTimerMinutes;
+      S.sleep=(sm&&sm>0)?String(sm):'off';
+      renderPlaybackButtons();
+      renderSleep(d.sleepTimerRemainingSeconds||0);
+    }
+    if(now-lastSeekAt>900&&!$('#seek').classList.contains('on')){
+      S.dur=(d.durationMs||0)/1000;
+      S.pos=(d.currentPositionMs||0)/1000;
+      renderSeek();
+    }
+    if(now-lastVolAt>900&&!$('#volume').classList.contains('on')){
+      if(typeof d.volumePercent==='number')S.vol=d.volumePercent;
+      S.mute=!!d.isMuted;
+      renderVol();
+    }
+    updateCoverForTrack(tr);
+    showTrack();
+    renderList();
+  }catch(_){
+    setOnline(false);
+  }
+}
+
+async function loadTracks(){
+  try{
+    const r=await fetch('/api/tracks',{cache:'no-store'});
+    if(!r.ok)return;
+    const arr=await r.json();
+    if(!Array.isArray(arr))return;
+    T=arr.map(x=>({
+      id:String(x.id||''),
+      t:x.title||x.surahNameArabic||x.fileName||'تلاوة',
+      s:x.reciterOrSubtitle||x.reciterName||'',
+      path:x.filePath||'',
+      sizeBytes:x.sizeBytes||0,
+      f:x.isFavorite?1:0
+    }));
+    showTrack();
+    renderList();
+  }catch(_){}
+}
+
+function syncPhoneTimeToTv(){
+  try{
+    const tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'';
+    fetch('/api/sync_time?epochMs='+Date.now()+'&tz='+encodeURIComponent(tz),{cache:'no-store'}).catch(()=>{});
+  }catch(_){}
+}
+
+/* واجهة المزامنة */
+window.QTV={
+  status:on=>setOnline(!!on),
+  cover:src=>{const img=$('#cover');if(src){img.hidden=true;img.src=src;}else{img.hidden=true;img.removeAttribute('src');}},
+  progress:(pos,dur)=>{S.pos=pos||0;S.dur=dur||S.dur;renderSeek();},
+  volume:(v,muted)=>{S.vol=v;S.mute=!!muted;renderVol();},
+  free:t=>{S.free=t;}
+};
+
+renderSeek();renderVol();renderPlaybackButtons();renderSleep(0);showTrack();renderList();
+observeRims();
+syncPhoneTimeToTv();
+setInterval(syncPhoneTimeToTv,60000);
+setInterval(pollStatus,1000);
+setInterval(loadTracks,3000);
+pollStatus();
+loadTracks();
+</script>
+</body>
+</html>
+        """.trimIndent()
     }
 
     fun start() {
@@ -202,6 +929,29 @@ class LocalHttpServer(
                         val bytes = responseJson.toByteArray(Charsets.UTF_8)
                         sendResponse(os, 200, "OK", "application/json; charset=utf-8", bytes)
                     }
+                    "/api/artwork" -> {
+                        val params = parseQueryParams(query)
+                        val requestedId = params["id"]
+                        val requestedPath = params["path"]
+                        val state = getCurrentState()
+                        val targetTrack = when {
+                            !requestedId.isNullOrBlank() ->
+                                state.tracks.find { it.id == requestedId }
+                                    ?: state.currentTrack?.takeIf { it.id == requestedId }
+                            !requestedPath.isNullOrBlank() ->
+                                state.tracks.find { it.filePath == requestedPath }
+                                    ?: state.currentTrack?.takeIf { it.filePath == requestedPath }
+                            else -> state.currentTrack
+                        }
+                        val raw = targetTrack?.let {
+                            ArtworkExtractor.getRawArtworkBytes(appContext, it.filePath, it.uri)
+                        }
+                        if (raw != null && raw.bytes.isNotEmpty()) {
+                            sendResponse(os, 200, "OK", raw.mimeType, raw.bytes)
+                        } else {
+                            sendResponse(os, 404, "Not Found", "text/plain", ByteArray(0))
+                        }
+                    }
                     "/api/command" -> {
                         val responseJson = handleCommand(query)
                         val bytes = responseJson.toByteArray(Charsets.UTF_8)
@@ -282,6 +1032,7 @@ class LocalHttpServer(
         header.append("HTTP/1.1 $statusCode $statusText\r\n")
         header.append("Content-Type: $contentType\r\n")
         header.append("Content-Length: ${body.size}\r\n")
+        header.append("Cache-Control: no-store\r\n")
         header.append("Access-Control-Allow-Origin: *\r\n")
         header.append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
         header.append("Access-Control-Allow-Headers: *\r\n")
@@ -391,8 +1142,8 @@ class LocalHttpServer(
                 onPlayTrack(id)
             }
             "toggle_favorite" -> {
-                val path = params["path"] ?: ""
-                onToggleFavorite(path)
+                val target = params["path"] ?: params["id"] ?: ""
+                onToggleFavorite(target)
             }
             "toggle_night" -> onToggleNightMode()
             "toggle_shuffle" -> onToggleShuffle()
@@ -411,9 +1162,17 @@ class LocalHttpServer(
                 onAdjustVolume(delta)
             }
             "toggle_mute" -> onToggleMute()
+            "seek" -> {
+                val posMs = params["posMs"]?.toLongOrNull()
+                    ?: params["pos"]?.toDoubleOrNull()?.let { (it * 1000.0).toLong() }
+                if (posMs != null) {
+                    onSeekMs(posMs)
+                }
+            }
         }
 
-        return "{\"status\":\"success\",\"action\":\"$action\"}"
+        val updated = getCurrentState()
+        return """{"status":"success","action":"${escapeJson(action)}","repeatMode":"${updated.repeatMode.name}","isShuffle":${updated.isShuffle},"isNightMode":${updated.isNightMode},"isPlaying":${updated.isPlaying}}"""
     }
 
     private fun parseQueryParams(query: String): Map<String, String> {
@@ -438,1695 +1197,4 @@ class LocalHttpServer(
             .replace("\r", "\\r")
             .replace("\t", "\\t")
     }
-
-    // Ultra-Premium Apple iOS 18-Style Remote Web Companion in Arabic
-    private val HTML_REMOTE_PAGE = """
-        <!DOCTYPE html>
-        <html lang="ar" dir="rtl">
-        <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-            <title>جهاز التحكم عن بعد | تلفاز القرآن</title>
-            <style>
-                :root {
-                    --bg: #000000;
-                    --bg-canvas: #000000;
-                    --qf-top: max(14px, env(safe-area-inset-top));
-                    --card-surface: rgba(28, 28, 30, 0.75);
-                    --card-surface-elevated: rgba(44, 44, 46, 0.8);
-                    --card-border: rgba(255, 255, 255, 0.08);
-                    --card-border-subtle: rgba(255, 255, 255, 0.04);
-                    --text-primary: #FFFFFF;
-                    --text-secondary: #8E8E93;
-                    --text-tertiary: #636366;
-                    --apple-blue: #0A84FF;
-                    --apple-green: #30D158;
-                    --apple-red: #FF453A;
-                    --glass-bg: rgba(255, 255, 255, 0.06);
-                    --glass-pressed: rgba(255, 255, 255, 0.15);
-                    --solid: #1C1C1E;
-                    --tint: #0A84FF;
-                    --on-accent: #FFFFFF;
-                }
-
-                /* Progressive Top & Bottom Blur (literal progressive-top-blur.md CSS) */
-                .progressive-blur {
-                  position: fixed; inset-inline: 0; top: 0;
-                  height: calc(var(--qf-top) + 88px); z-index: 18; pointer-events: none;
-                  --qf-fade: to bottom;
-                  background: linear-gradient(var(--qf-fade), var(--bg), transparent);
-                }
-                .progressive-blur-bottom {
-                  top: auto; bottom: 0; height: calc(56px + env(safe-area-inset-bottom));
-                  --qf-fade: to top;
-                }
-                .progressive-blur i { display: none; position: absolute; inset: 0; }
-                @supports ((backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px))) {
-                  @supports ((mask-image: linear-gradient(black, transparent)) or (-webkit-mask-image: linear-gradient(black, transparent))) {
-                    .progressive-blur { background: none; }
-                    .progressive-blur i {
-                      display: block; --qf-blur: 6px; --qf-from: 25%; --qf-to: 100%;
-                      -webkit-backdrop-filter: blur(var(--qf-blur)) saturate(1.15);
-                      backdrop-filter: blur(var(--qf-blur)) saturate(1.15);
-                      -webkit-mask-image: linear-gradient(var(--qf-fade), black 0%, black var(--qf-from), transparent var(--qf-to));
-                      mask-image: linear-gradient(var(--qf-fade), black 0%, black var(--qf-from), transparent var(--qf-to));
-                    }
-                    .progressive-blur i:nth-child(2) { height: 70%; bottom: auto; --qf-blur: 22px; --qf-from: 0%; --qf-to: 100%; }
-                    .progressive-blur-bottom i:nth-child(2) { top: auto; bottom: 0; }
-                  }
-                }
-                @media (prefers-reduced-transparency: reduce) {
-                  .progressive-blur { background: linear-gradient(var(--qf-fade), var(--bg) 25%, transparent); }
-                  .progressive-blur i { display: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
-                }
-
-                /* Physical Specular Rim CSS rules (Section 4.3) */
-                .top-capsule,.btn-disc-primary,.btn-disc-secondary,.btn-toggle,.night-mode-pill,
-                .timer-segment-btn,.cast-mode-btn,.btn-vol-action,.btn-vol-mute,.btn-cast-upload,
-                .volume-badge,.cast-icon-badge { position: relative; }
-                [data-qf-rim] > .qf-specular-rim {
-                  display: block; position: absolute; inset: 0; width: 100%; height: 100%;
-                  border: 0; padding: 0; margin: 0; border-radius: 0;
-                  pointer-events: none; z-index: 3; background: none;
-                  opacity: calc(clamp(0,var(--rim,1),1) * var(--qf-rim-layer,1) * var(--qf-rim-accessibility,1));
-                }
-                [data-qf-rim="nested"] > .qf-specular-rim { --qf-rim-layer: .85; }
-                @media (prefers-reduced-transparency: reduce) {
-                  :root { --qf-rim-accessibility: .5; }
-                  .top-capsule[data-qf-rim] { background: var(--solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
-                }
-
-                * {
-                    box-sizing: border-box;
-                    margin: 0;
-                    padding: 0;
-                    -webkit-tap-highlight-color: transparent;
-                    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, sans-serif;
-                }
-
-                body {
-                    background-color: var(--bg-canvas);
-                    color: var(--text-primary);
-                    min-height: 100vh;
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    padding: var(--qf-top) 16px max(24px, env(safe-area-inset-bottom));
-                    overflow-x: hidden;
-                }
-
-                .app-wrapper {
-                    width: 100%;
-                    max-width: 440px;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 16px;
-                }
-
-                /* 1. Dynamic Island / Top Status Capsule */
-                .top-capsule {
-                    position: sticky;
-                    top: var(--qf-top);
-                    z-index: 20;
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    background: var(--card-surface);
-                    backdrop-filter: blur(24px);
-                    -webkit-backdrop-filter: blur(24px);
-                    border-radius: 20px;
-                    padding: 8px 14px;
-                    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-                }
-
-                .brand-info {
-                    display: flex;
-                    align-items: center;
-                    gap: 8px;
-                }
-
-                .brand-icon {
-                    width: 24px;
-                    height: 24px;
-                    border-radius: 6px;
-                    background: var(--glass-bg);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    color: var(--text-primary);
-                }
-
-                .brand-title {
-                    font-size: 13px;
-                    font-weight: 700;
-                    letter-spacing: -0.2px;
-                }
-
-                .connection-badge {
-                    display: flex;
-                    align-items: center;
-                    gap: 6px;
-                    font-size: 11px;
-                    font-weight: 600;
-                    color: var(--apple-green);
-                    background: rgba(48, 209, 88, 0.12);
-                    padding: 4px 10px;
-                    border-radius: 12px;
-                    transition: all 0.3s ease;
-                }
-
-                .connection-dot {
-                    width: 6px;
-                    height: 6px;
-                    border-radius: 50%;
-                    background: var(--apple-green);
-                    box-shadow: 0 0 6px var(--apple-green);
-                    animation: pulseDot 2s infinite ease-in-out;
-                }
-
-                @keyframes pulseDot {
-                    0%, 100% { opacity: 0.4; transform: scale(0.85); }
-                    50% { opacity: 1; transform: scale(1.15); }
-                }
-
-                /* 2. Hero Now Playing Card */
-                .hero-card {
-                    background: var(--card-surface);
-                    backdrop-filter: blur(30px);
-                    -webkit-backdrop-filter: blur(30px);
-                    border: 0.5px solid var(--card-border);
-                    border-radius: 28px;
-                    padding: 22px 18px;
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    text-align: center;
-                    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6);
-                }
-
-                .artwork-box {
-                    width: 130px;
-                    height: 130px;
-                    border-radius: 22px;
-                    background: linear-gradient(135deg, #2C2C2E 0%, #1C1C1E 100%);
-                    border: 0.5px solid rgba(255, 255, 255, 0.12);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    margin-bottom: 16px;
-                    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.5);
-                    position: relative;
-                    overflow: hidden;
-                }
-
-                .artwork-icon {
-                    width: 48px;
-                    height: 48px;
-                    color: rgba(255, 255, 255, 0.4);
-                }
-
-                .playing-overlay {
-                    position: absolute;
-                    bottom: 8px;
-                    display: flex;
-                    gap: 3px;
-                    align-items: flex-end;
-                    height: 16px;
-                }
-
-                .wave-bar {
-                    width: 3px;
-                    background: var(--text-primary);
-                    border-radius: 1.5px;
-                    animation: bounceBar 1.2s ease-in-out infinite alternate;
-                }
-
-                .wave-bar:nth-child(1) { height: 100%; animation-delay: 0.1s; }
-                .wave-bar:nth-child(2) { height: 60%; animation-delay: 0.35s; }
-                .wave-bar:nth-child(3) { height: 80%; animation-delay: 0.2s; }
-
-                @keyframes bounceBar {
-                    0% { height: 20%; }
-                    100% { height: 100%; }
-                }
-
-                .track-title {
-                    font-size: 17px;
-                    font-weight: 700;
-                    color: var(--text-primary);
-                    margin-bottom: 4px;
-                    width: 100%;
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                }
-
-                .track-reciter {
-                    font-size: 13px;
-                    color: var(--text-secondary);
-                    margin-bottom: 18px;
-                    width: 100%;
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                }
-
-                /* Progress bar */
-                .progress-wrapper {
-                    width: 100%;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 6px;
-                }
-
-                .progress-track {
-                    width: 100%;
-                    height: 5px;
-                    background: rgba(255, 255, 255, 0.12);
-                    border-radius: 3px;
-                    overflow: hidden;
-                    position: relative;
-                }
-
-                .progress-fill {
-                    height: 100%;
-                    width: 0%;
-                    background: var(--text-primary);
-                    border-radius: 3px;
-                    transition: width 0.3s cubic-bezier(0.25, 0.1, 0.25, 1);
-                }
-
-                .progress-labels {
-                    display: flex;
-                    justify-content: space-between;
-                    font-size: 11px;
-                    font-weight: 500;
-                    color: var(--text-secondary);
-                }
-
-                /* 3. Media Controls Hub */
-                .controls-card {
-                    background: var(--card-surface);
-                    backdrop-filter: blur(30px);
-                    -webkit-backdrop-filter: blur(30px);
-                    border: 0.5px solid var(--card-border);
-                    border-radius: 28px;
-                    padding: 16px 14px;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 16px;
-                    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-                }
-
-                .playback-row {
-                    display: flex;
-                    justify-content: space-around;
-                    align-items: center;
-                }
-
-                .btn-tap {
-                    border: none;
-                    outline: none;
-                    background: none;
-                    cursor: pointer;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    transition: transform 0.15s cubic-bezier(0.175, 0.885, 0.32, 1.275), background-color 0.2s;
-                }
-
-                .btn-tap:active {
-                    transform: scale(0.90);
-                }
-
-                .btn-disc-primary {
-                    width: 66px;
-                    height: 66px;
-                    border-radius: 50%;
-                    background: #FFFFFF;
-                    color: #000000;
-                    box-shadow: 0 6px 18px rgba(255, 255, 255, 0.2);
-                }
-
-                .btn-disc-primary:active {
-                    background: #E5E5EA;
-                }
-
-                .btn-disc-secondary {
-                    width: 48px;
-                    height: 48px;
-                    border-radius: 50%;
-                    background: var(--card-surface-elevated);
-                    color: var(--text-primary);
-                }
-
-                .btn-disc-secondary:active {
-                    background: var(--glass-pressed);
-                }
-
-                .btn-toggle {
-                    width: 40px;
-                    height: 40px;
-                    border-radius: 50%;
-                    background: transparent;
-                    color: var(--text-secondary);
-                }
-
-                .btn-toggle.active {
-                    color: var(--apple-blue);
-                    background: rgba(10, 132, 255, 0.14);
-                }
-
-                /* Secondary Options (Night Mode + Sleep Timer) */
-                .actions-grid {
-                    display: flex;
-                    flex-direction: column;
-                    gap: 12px;
-                    padding-top: 4px;
-                    border-top: 0.5px solid var(--card-border-subtle);
-                }
-
-                .night-mode-pill {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    background: var(--glass-bg);
-                    border-radius: 14px;
-                    padding: 10px 14px;
-                    cursor: pointer;
-                    transition: all 0.2s;
-                }
-
-                .night-mode-pill:active {
-                    background: var(--glass-pressed);
-                }
-
-                .night-mode-pill.active {
-                    background: rgba(10, 132, 255, 0.16);
-                    border-color: rgba(10, 132, 255, 0.3);
-                }
-
-                .pill-left {
-                    display: flex;
-                    align-items: center;
-                    gap: 8px;
-                    font-size: 13px;
-                    font-weight: 600;
-                    color: var(--text-primary);
-                }
-
-                .pill-badge {
-                    font-size: 11px;
-                    font-weight: 600;
-                    color: var(--text-secondary);
-                }
-
-                .night-mode-pill.active .pill-badge {
-                    color: var(--apple-blue);
-                }
-
-                /* Segmented Timer Picker */
-                .timer-segmented {
-                    display: flex;
-                    background: rgba(0, 0, 0, 0.35);
-                    padding: 3px;
-                    border-radius: 12px;
-                    border: 0.5px solid var(--card-border-subtle);
-                    gap: 2px;
-                }
-
-                .timer-segment-btn {
-                    flex: 1;
-                    padding: 7px 0;
-                    text-align: center;
-                    font-size: 11px;
-                    font-weight: 600;
-                    color: var(--text-secondary);
-                    border-radius: 9px;
-                    border: none;
-                    background: transparent;
-                    cursor: pointer;
-                    transition: all 0.2s ease;
-                }
-
-                .timer-segment-btn.active {
-                    background: var(--card-surface-elevated);
-                    color: var(--text-primary);
-                    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
-                }
-
-                /* 4. Apple iOS Style Volume Control Hub */
-                .volume-card {
-                    background: var(--card-surface);
-                    backdrop-filter: blur(30px);
-                    -webkit-backdrop-filter: blur(30px);
-                    border: 0.5px solid var(--card-border);
-                    border-radius: 28px;
-                    padding: 16px 18px;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 14px;
-                    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-                }
-
-                .volume-header {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                }
-
-                .volume-title-group {
-                    display: flex;
-                    align-items: center;
-                    gap: 8px;
-                    font-size: 13px;
-                    font-weight: 700;
-                    color: var(--text-primary);
-                }
-
-                .volume-badge {
-                    font-size: 12px;
-                    font-weight: 700;
-                    color: var(--text-primary);
-                    background: var(--glass-bg);
-                    padding: 3px 10px;
-                    border-radius: 10px;
-                    min-width: 46px;
-                    text-align: center;
-                }
-
-                .slider-wrapper {
-                    width: 100%;
-                    display: flex;
-                    align-items: center;
-                    padding: 4px 0;
-                }
-
-                .ios-slider {
-                    -webkit-appearance: none;
-                    appearance: none;
-                    width: 100%;
-                    height: 10px;
-                    border-radius: 5px;
-                    background: rgba(255, 255, 255, 0.14);
-                    outline: none;
-                    transition: background 0.2s;
-                    cursor: pointer;
-                }
-
-                .ios-slider::-webkit-slider-thumb {
-                    -webkit-appearance: none;
-                    appearance: none;
-                    width: 24px;
-                    height: 24px;
-                    border-radius: 50%;
-                    background: #FFFFFF;
-                    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.5);
-                    cursor: pointer;
-                    border: none;
-                    transition: transform 0.1s ease;
-                }
-
-                .ios-slider::-webkit-slider-thumb:active {
-                    transform: scale(1.2);
-                }
-
-                .ios-slider::-moz-range-thumb {
-                    width: 24px;
-                    height: 24px;
-                    border-radius: 50%;
-                    background: #FFFFFF;
-                    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.5);
-                    cursor: pointer;
-                    border: none;
-                }
-
-                .volume-quick-actions {
-                    display: flex;
-                    gap: 8px;
-                    justify-content: space-between;
-                }
-
-                .btn-vol-action {
-                    flex: 1;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 4px;
-                    padding: 9px 0;
-                    border-radius: 12px;
-                    background: var(--glass-bg);
-                    color: var(--text-primary);
-                    font-size: 12px;
-                    font-weight: 600;
-                }
-
-                .btn-vol-mute {
-                    flex: 1.2;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 6px;
-                    padding: 9px 0;
-                    border-radius: 12px;
-                    background: var(--glass-bg);
-                    color: var(--text-primary);
-                    font-size: 12px;
-                    font-weight: 600;
-                }
-
-                .btn-vol-mute.muted {
-                    background: rgba(255, 69, 58, 0.18);
-                    border-color: rgba(255, 69, 58, 0.4);
-                    color: var(--apple-red);
-                }
-
-                /* 5. Phone Audio Casting Hub */
-                .cast-card {
-                    background: var(--card-surface);
-                    backdrop-filter: blur(30px);
-                    -webkit-backdrop-filter: blur(30px);
-                    border: 0.5px solid var(--card-border);
-                    border-radius: 28px;
-                    padding: 16px 18px;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 12px;
-                    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-                    background: linear-gradient(135deg, rgba(28, 28, 30, 0.95) 0%, rgba(38, 38, 44, 0.75) 100%);
-                }
-
-                .cast-header {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    gap: 10px;
-                }
-
-                .cast-title-group {
-                    display: flex;
-                    align-items: center;
-                    gap: 10px;
-                    flex: 1;
-                    min-width: 0;
-                }
-
-                .cast-icon-badge {
-                    width: 38px;
-                    height: 38px;
-                    border-radius: 12px;
-                    background: rgba(10, 132, 255, 0.18);
-                    color: var(--apple-blue);
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    flex-shrink: 0;
-                }
-
-                .cast-text-group {
-                    display: flex;
-                    flex-direction: column;
-                    gap: 2px;
-                    min-width: 0;
-                }
-
-                .cast-title {
-                    font-size: 13px;
-                    font-weight: 700;
-                    color: var(--text-primary);
-                }
-
-                .cast-subtitle {
-                    font-size: 11px;
-                    color: var(--text-secondary);
-                }
-
-                .btn-cast-upload {
-                    display: flex;
-                    align-items: center;
-                    gap: 6px;
-                    background: var(--apple-blue);
-                    color: #FFFFFF;
-                    padding: 8px 13px;
-                    border-radius: 14px;
-                    font-size: 12px;
-                    font-weight: 700;
-                    box-shadow: 0 4px 12px rgba(10, 132, 255, 0.35);
-                    flex-shrink: 0;
-                }
-
-                .btn-cast-upload:active {
-                    background: #0071E3;
-                }
-
-                .cast-progress-box {
-                    display: flex;
-                    flex-direction: column;
-                    gap: 6px;
-                    background: rgba(0, 0, 0, 0.4);
-                    border: 0.5px solid var(--card-border-subtle);
-                    border-radius: 14px;
-                    padding: 10px 12px;
-                }
-
-                .cast-prog-top {
-                    display: flex;
-                    justify-content: space-between;
-                    align-items: center;
-                    font-size: 12px;
-                    font-weight: 600;
-                }
-
-                .cast-prog-filename {
-                    color: var(--text-primary);
-                    max-width: 220px;
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                }
-
-                .cast-prog-percent {
-                    color: var(--apple-blue);
-                    font-weight: 700;
-                }
-
-                .cast-prog-track {
-                    width: 100%;
-                    height: 6px;
-                    background: rgba(255, 255, 255, 0.12);
-                    border-radius: 3px;
-                    overflow: hidden;
-                }
-
-                .cast-prog-fill {
-                    height: 100%;
-                    width: 0%;
-                    background: var(--apple-blue);
-                    border-radius: 3px;
-                    transition: width 0.2s ease;
-                }
-
-                .cast-prog-status {
-                    font-size: 11px;
-                    color: var(--text-secondary);
-                }
-
-                .cast-mode-segmented {
-                    display: flex;
-                    background: rgba(0, 0, 0, 0.38);
-                    padding: 3px;
-                    border-radius: 13px;
-                    border: 0.5px solid var(--card-border-subtle);
-                    gap: 3px;
-                }
-
-                .cast-mode-btn {
-                    flex: 1;
-                    padding: 8px 6px;
-                    text-align: center;
-                    font-size: 11.5px;
-                    font-weight: 600;
-                    color: var(--text-secondary);
-                    border-radius: 10px;
-                    border: none;
-                    background: transparent;
-                    cursor: pointer;
-                    transition: all 0.2s ease;
-                }
-
-                .cast-mode-btn.active {
-                    background: var(--card-surface-elevated);
-                    color: var(--text-primary);
-                    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
-                }
-
-                .cast-storage-hint {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    gap: 8px;
-                    font-size: 10.8px;
-                    color: var(--text-secondary);
-                    padding: 0 2px;
-                }
-
-                .cast-storage-hint.warn {
-                    color: #FF9F0A;
-                }
-
-                .cast-result-pill {
-                    display: none;
-                    align-items: center;
-                    justify-content: space-between;
-                    gap: 8px;
-                    padding: 9px 12px;
-                    border-radius: 12px;
-                    font-size: 11.5px;
-                    font-weight: 600;
-                    background: rgba(48, 209, 88, 0.14);
-                    border: 0.5px solid rgba(48, 209, 88, 0.35);
-                    color: var(--apple-green);
-                }
-
-                .cast-result-pill.warn {
-                    background: rgba(255, 159, 10, 0.14);
-                    border-color: rgba(255, 159, 10, 0.38);
-                    color: #FF9F0A;
-                }
-
-                /* 6. Playlist & Search Sheet */
-                .playlist-sheet {
-                    background: var(--card-surface);
-                    backdrop-filter: blur(30px);
-                    -webkit-backdrop-filter: blur(30px);
-                    border: 0.5px solid var(--card-border);
-                    border-radius: 28px;
-                    padding: 18px 16px;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 12px;
-                    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-                }
-
-                .search-field {
-                    display: flex;
-                    align-items: center;
-                    gap: 8px;
-                    background: rgba(255, 255, 255, 0.08);
-                    border: 0.5px solid var(--card-border);
-                    border-radius: 14px;
-                    padding: 9px 12px;
-                }
-
-                .search-field input {
-                    flex: 1;
-                    background: none;
-                    border: none;
-                    outline: none;
-                    font-size: 14px;
-                    color: var(--text-primary);
-                    text-align: right;
-                }
-
-                .search-field input::placeholder {
-                    color: var(--text-tertiary);
-                }
-
-                .tracks-scroll-area {
-                    display: flex;
-                    flex-direction: column;
-                    gap: 6px;
-                    max-height: 300px;
-                    overflow-y: auto;
-                    padding-right: 2px;
-                    -webkit-overflow-scrolling: touch;
-                }
-
-                .tracks-scroll-area::-webkit-scrollbar {
-                    width: 4px;
-                }
-                .tracks-scroll-area::-webkit-scrollbar-thumb {
-                    background: rgba(255, 255, 255, 0.12);
-                    border-radius: 2px;
-                }
-
-                .track-row {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    padding: 10px 12px;
-                    border-radius: 14px;
-                    background: transparent;
-                    border: 0.5px solid transparent;
-                    cursor: pointer;
-                    transition: all 0.15s ease;
-                }
-
-                .track-row:active {
-                    background: var(--glass-pressed);
-                }
-
-                .track-row.playing {
-                    background: rgba(255, 255, 255, 0.08);
-                    border-color: rgba(255, 255, 255, 0.12);
-                }
-
-                .track-meta {
-                    display: flex;
-                    align-items: center;
-                    gap: 10px;
-                    flex: 1;
-                    min-width: 0;
-                }
-
-                .track-num {
-                    font-size: 12px;
-                    font-weight: 600;
-                    color: var(--text-tertiary);
-                    width: 20px;
-                    text-align: center;
-                }
-
-                .track-row.playing .track-num {
-                    color: var(--apple-green);
-                }
-
-                .track-text-group {
-                    display: flex;
-                    flex-direction: column;
-                    gap: 2px;
-                    min-width: 0;
-                    flex: 1;
-                }
-
-                .track-row-title {
-                    font-size: 13.5px;
-                    font-weight: 600;
-                    color: var(--text-primary);
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                }
-
-                .track-row-sub {
-                    font-size: 11.5px;
-                    color: var(--text-secondary);
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                }
-
-                .btn-fav {
-                    background: none;
-                    border: none;
-                    font-size: 18px;
-                    color: var(--text-tertiary);
-                    cursor: pointer;
-                    padding: 4px 6px;
-                    transition: transform 0.15s;
-                }
-
-                .btn-fav:active {
-                    transform: scale(1.3);
-                }
-
-                .btn-fav.active {
-                    color: #FFD60A;
-                }
-
-                .icon-svg {
-                    fill: currentColor;
-                    width: 22px;
-                    height: 22px;
-                }
-            </style>
-        </head>
-        <body>
-            <div class="progressive-blur progressive-blur-top" aria-hidden="true"><i></i><i></i></div>
-            <div class="progressive-blur progressive-blur-bottom" aria-hidden="true"><i></i><i></i></div>
-            <div class="app-wrapper">
-                <!-- 1. Top Capsule -->
-                <div class="top-capsule">
-                    <div class="brand-info">
-                        <div class="brand-icon">
-                            <svg class="icon-svg" style="width:16px; height:16px;" viewBox="0 0 24 24"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
-                        </div>
-                        <span class="brand-title">تلفاز القرآن الكريم</span>
-                    </div>
-                    <div class="connection-badge" id="badge-status">
-                        <div class="connection-dot" id="dot-status"></div>
-                        <span id="txt-status">متصل</span>
-                    </div>
-                </div>
-
-                <!-- 2. Hero Now Playing Card -->
-                <div class="hero-card">
-                    <div class="artwork-box">
-                        <svg class="artwork-icon" viewBox="0 0 24 24"><path d="M18 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 4h5v8l-2.5-1.5L6 12V4z"/></svg>
-                        <div class="playing-overlay" id="wave-anim" style="display:none;">
-                            <div class="wave-bar"></div>
-                            <div class="wave-bar"></div>
-                            <div class="wave-bar"></div>
-                        </div>
-                    </div>
-                    
-                    <div class="track-title" id="track-title">اختر تلاوة للبدء</div>
-                    <div class="track-reciter" id="track-reciter">بث حي من التلفاز</div>
-
-                    <div class="progress-wrapper">
-                        <div class="progress-track">
-                            <div class="progress-fill" id="progress-fill"></div>
-                        </div>
-                        <div class="progress-labels">
-                            <span id="time-elapsed">00:00</span>
-                            <span id="time-duration">00:00</span>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- 3. Media Controls Hub -->
-                <div class="controls-card">
-                    <div class="playback-row">
-                        <!-- Shuffle Toggle -->
-                        <button class="btn-tap btn-toggle" id="btn-shuffle" title="وضع عشوائي">
-                            <svg class="icon-svg" style="width:20px; height:20px;" viewBox="0 0 24 24"><path d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.45 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>
-                        </button>
-
-                        <!-- Previous -->
-                        <button class="btn-tap btn-disc-secondary" id="btn-prev" title="السابق">
-                            <svg class="icon-svg" viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
-                        </button>
-
-                        <!-- Play / Pause -->
-                        <button class="btn-tap btn-disc-primary" id="btn-play-pause" title="تشغيل / إيقاف">
-                            <svg class="icon-svg" id="play-icon" style="width:30px; height:30px;" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
-                            <svg class="icon-svg" id="pause-icon" style="width:30px; height:30px; display:none;" viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
-                        </button>
-
-                        <!-- Next -->
-                        <button class="btn-tap btn-disc-secondary" id="btn-next" title="التالي">
-                            <svg class="icon-svg" viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6zm9-12v12h2V6z"/></svg>
-                        </button>
-
-                        <!-- Repeat Toggle -->
-                        <button class="btn-tap btn-toggle" id="btn-repeat" title="تكرار">
-                            <svg class="icon-svg" style="width:20px; height:20px;" viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>
-                        </button>
-                    </div>
-
-                    <div class="actions-grid">
-                        <!-- Night Audio Mode -->
-                        <div class="night-mode-pill" id="btn-night-mode">
-                            <div class="pill-left">
-                                <svg class="icon-svg" style="width:16px; height:16px;" viewBox="0 0 24 24"><path d="M12.3 22h-.1c-5.5 0-10-4.5-10-10C2.2 6.8 6.5 2.5 11.7 2.2c.5 0 .9.3 1.1.7.2.4.1.9-.2 1.2-1.9 2-2.1 5.2-.4 7.4 1.7 2.3 4.9 2.9 7.3 1.4.4-.2.8-.2 1.1 0 .3.2.5.6.5 1 0 4.5-3.6 8.1-8.3 8.1zm-1-17.8c-3.9.5-6.9 3.8-6.9 7.8 0 4.4 3.6 8 8 8 3.5 0 6.5-2.3 7.6-5.5-2.2.4-4.5-.3-6-2.2-2.1-2.4-2.2-5.9-.7-8.1z"/></svg>
-                                <span>نمط الاستماع الليلي</span>
-                            </div>
-                            <span class="pill-badge" id="night-mode-badge">معطل</span>
-                        </div>
-
-                        <!-- Sleep Timer Segmented -->
-                        <div class="timer-segmented">
-                            <button class="timer-segment-btn active" id="timer-off" onclick="setTimer(null)">إيقاف</button>
-                            <button class="timer-segment-btn" id="timer-15" onclick="setTimer(15)">15 د</button>
-                            <button class="timer-segment-btn" id="timer-30" onclick="setTimer(30)">30 د</button>
-                            <button class="timer-segment-btn" id="timer-45" onclick="setTimer(45)">45 د</button>
-                            <button class="timer-segment-btn" id="timer-60" onclick="setTimer(60)">ساعة</button>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- 4. Apple iOS Style Volume Control Hub -->
-                <div class="volume-card">
-                    <div class="volume-header">
-                        <div class="volume-title-group">
-                            <svg class="icon-svg" id="vol-icon" style="width:18px; height:18px;" viewBox="0 0 24 24">
-                                <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
-                            </svg>
-                            <span>مستوى الصوت</span>
-                        </div>
-                        <span class="volume-badge" id="vol-badge">100%</span>
-                    </div>
-
-                    <div class="slider-wrapper">
-                        <input type="range" id="vol-slider" min="0" max="100" value="100" class="ios-slider" oninput="onVolumeSliderInput(this.value)" onchange="onVolumeSliderChange(this.value)">
-                    </div>
-
-                    <div class="volume-quick-actions">
-                        <button class="btn-tap btn-vol-action" onclick="adjustVolume(-10)" title="خفض الصوت 10%">
-                            <svg class="icon-svg" style="width:15px; height:15px;" viewBox="0 0 24 24"><path d="M19 13H5v-2h14v2z"/></svg>
-                            <span>-10%</span>
-                        </button>
-                        <button class="btn-tap btn-vol-mute" id="btn-mute" onclick="toggleMute()" title="كتم / إلغاء الكتم">
-                            <svg class="icon-svg" id="mute-icon-svg" style="width:16px; height:16px;" viewBox="0 0 24 24"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27l4.73 4.73H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/></svg>
-                            <span id="mute-txt">كتم</span>
-                        </button>
-                        <button class="btn-tap btn-vol-action" onclick="adjustVolume(10)" title="رفع الصوت 10%">
-                            <svg class="icon-svg" style="width:15px; height:15px;" viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
-                            <span>+10%</span>
-                        </button>
-                    </div>
-                </div>
-
-                <!-- 5. Phone Audio Casting & Save to Download/Quran TV Card -->
-                <div class="cast-card">
-                    <div class="cast-header">
-                        <div class="cast-title-group">
-                            <div class="cast-icon-badge">
-                                <svg class="icon-svg" style="width:20px; height:20px;" viewBox="0 0 24 24"><path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
-                            </div>
-                            <div class="cast-text-group">
-                                <span class="cast-title">إرسال وحفظ تلاوة للتلفاز</span>
-                                <span class="cast-subtitle" id="cast-mode-subtitle">تشغيل فوري وحفظ دائم في Download/Quran TV</span>
-                            </div>
-                        </div>
-                        <button class="btn-tap btn-cast-upload" id="btn-cast-upload" onclick="triggerAudioPicker()" title="اختيار ملف أو عدة ملفات صوتية من الهاتف">
-                            <svg class="icon-svg" style="width:16px; height:16px;" viewBox="0 0 24 24"><path d="M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z"/></svg>
-                            <span id="cast-btn-label">اختيار ملفات</span>
-                        </button>
-                        <input type="file" id="file-picker" accept="audio/*,.mp3,.m4a,.wav,.aac,.ogg,.flac,.opus" multiple style="display:none;" onchange="handleFileSelected(this)">
-                    </div>
-
-                    <!-- Mode Segmented Selector: Save Permanently vs Temporary Cast -->
-                    <div class="cast-mode-segmented">
-                        <button type="button" class="cast-mode-btn active" id="cast-mode-save" onclick="setCastMode('save')">تشغيل + حفظ في Download</button>
-                        <button type="button" class="cast-mode-btn" id="cast-mode-temp" onclick="setCastMode('temp')">تشغيل مؤقت فقط</button>
-                    </div>
-
-                    <div class="cast-storage-hint" id="cast-storage-hint">
-                        <span id="cast-hint-path">الحفظ في Download/Quran TV بنفس الاسم والغلاف</span>
-                        <span id="cast-free-space"></span>
-                    </div>
-
-                    <!-- Upload Progress Indicator -->
-                    <div class="cast-progress-box" id="cast-progress-box" style="display:none;">
-                        <div class="cast-prog-top">
-                            <span class="cast-prog-filename" id="cast-filename">surah.mp3</span>
-                            <span class="cast-prog-percent" id="cast-percent">0%</span>
-                        </div>
-                        <div class="cast-prog-track">
-                            <div class="cast-prog-fill" id="cast-prog-fill"></div>
-                        </div>
-                        <span class="cast-prog-status" id="cast-status-txt">جاري نقل الملف للتلفاز...</span>
-                    </div>
-
-                    <!-- Transfer / Save Confirmation Pill -->
-                    <div class="cast-result-pill" id="cast-result-pill"></div>
-                </div>
-
-                <!-- 6. Playlist & Search Sheet -->
-                <div class="playlist-sheet">
-                    <div class="search-field">
-                        <svg class="icon-svg" style="width:17px; height:17px; color:var(--text-tertiary);" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
-                        <input type="text" id="inp-search" placeholder="ابحث باسم السورة، القارئ..." oninput="onSearchInput()">
-                    </div>
-
-                    <div class="tracks-scroll-area" id="playlist-box">
-                        <!-- Loaded dynamically via JSON -->
-                    </div>
-                </div>
-            </div>
-
-            <script>
-                let tracks = [];
-                let currentTrackId = null;
-                let isDraggingVolume = false;
-                let volumeDebounceTimer = null;
-
-                function sendCommand(action, params = {}) {
-                    let url = '/api/command?action=' + action;
-                    for (let key in params) {
-                        url += '&' + key + '=' + encodeURIComponent(params[key]);
-                    }
-                    fetch(url)
-                        .then(res => res.json())
-                        .catch(err => console.error('Command error:', err));
-                }
-
-                document.getElementById('btn-play-pause').onclick = () => sendCommand('play_pause');
-                document.getElementById('btn-next').onclick = () => sendCommand('next');
-                document.getElementById('btn-prev').onclick = () => sendCommand('prev');
-                document.getElementById('btn-shuffle').onclick = () => sendCommand('toggle_shuffle');
-                document.getElementById('btn-repeat').onclick = () => sendCommand('toggle_repeat');
-                document.getElementById('btn-night-mode').onclick = () => sendCommand('toggle_night');
-
-                function setTimer(mins) {
-                    sendCommand('set_timer', { mins: mins === null ? 'null' : mins });
-                }
-
-                function playTrack(id) {
-                    sendCommand('play_track', { id: id });
-                }
-
-                function toggleFavorite(path, e) {
-                    e.stopPropagation();
-                    sendCommand('toggle_favorite', { path: path });
-                }
-
-                function onSearchInput() {
-                    let q = document.getElementById('inp-search').value;
-                    sendCommand('search', { q: q });
-                    filterLocalPlaylist(q);
-                }
-
-                /* Volume Control Functions */
-                function onVolumeSliderInput(val) {
-                    isDraggingVolume = true;
-                    const num = parseInt(val, 10);
-                    document.getElementById('vol-badge').innerText = num + '%';
-                    updateVolumeIcon(num, num === 0);
-
-                    clearTimeout(volumeDebounceTimer);
-                    volumeDebounceTimer = setTimeout(() => {
-                        sendCommand('set_volume', { vol: num });
-                    }, 40);
-                }
-
-                function onVolumeSliderChange(val) {
-                    isDraggingVolume = false;
-                    const num = parseInt(val, 10);
-                    sendCommand('set_volume', { vol: num });
-                }
-
-                function adjustVolume(delta) {
-                    sendCommand('adjust_volume', { delta: delta });
-                }
-
-                function toggleMute() {
-                    sendCommand('toggle_mute');
-                }
-
-                function updateVolumeIcon(vol, isMuted) {
-                    const iconSvg = document.getElementById('vol-icon');
-                    const muteBtn = document.getElementById('btn-mute');
-                    const muteTxt = document.getElementById('mute-txt');
-
-                    if (isMuted || vol === 0) {
-                        muteBtn.classList.add('muted');
-                        muteTxt.innerText = 'إلغاء الكتم';
-                        iconSvg.innerHTML = '<path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27l4.73 4.73H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/>';
-                    } else {
-                        muteBtn.classList.remove('muted');
-                        muteTxt.innerText = 'كتم';
-                        if (vol < 45) {
-                            iconSvg.innerHTML = '<path d="M18.5 12c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM5 9v6h4l5 5V4L9 9H5z"/>';
-                        } else {
-                            iconSvg.innerHTML = '<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>';
-                        }
-                    }
-                }
-
-                function filterLocalPlaylist(q) {
-                    q = q.trim().toLowerCase();
-                    const box = document.getElementById('playlist-box');
-                    box.innerHTML = '';
-
-                    const filtered = tracks.filter(t => 
-                        t.title.toLowerCase().includes(q) || 
-                        t.surahNameArabic.toLowerCase().includes(q) || 
-                        t.reciterOrSubtitle.toLowerCase().includes(q) || 
-                        t.reciterName.toLowerCase().includes(q)
-                    );
-
-                    if (filtered.length === 0) {
-                        box.innerHTML = '<div style="text-align:center; padding:24px 0; color:var(--text-tertiary); font-size:12px;">لا توجد نتائج مطابقة</div>';
-                        return;
-                    }
-
-                    filtered.forEach((t, idx) => {
-                        const isPlayingThis = t.id === currentTrackId;
-                        const isFav = t.isFavorite;
-                        const row = document.createElement('div');
-                        row.className = 'track-row' + (isPlayingThis ? ' playing' : '');
-                        row.onclick = () => playTrack(t.id);
-
-                        row.innerHTML = `
-                            <div class="track-meta">
-                                <span class="track-num">${'$'}{isPlayingThis ? '▶' : (idx + 1)}</span>
-                                <div class="track-text-group">
-                                    <div class="track-row-title">${'$'}{t.title}</div>
-                                    <div class="track-row-sub">${'$'}{t.reciterOrSubtitle}</div>
-                                </div>
-                            </div>
-                            <button class="btn-fav ${'$'}{isFav ? 'active' : ''}" onclick="toggleFavorite('${'$'}{t.filePath.replace(/'/g, "\\'")}', event)">
-                                ${'$'}{isFav ? '★' : '☆'}
-                            </button>
-                        `;
-                        box.appendChild(row);
-                    });
-                }
-
-                function pollStatus() {
-                    fetch('/api/status')
-                        .then(res => res.json())
-                        .then(status => {
-                            // Connection status
-                            document.getElementById('txt-status').innerText = 'متصل';
-                            document.getElementById('badge-status').style.color = 'var(--apple-green)';
-                            document.getElementById('badge-status').style.background = 'rgba(48, 209, 88, 0.12)';
-                            document.getElementById('dot-status').style.background = 'var(--apple-green)';
-                            document.getElementById('dot-status').style.boxShadow = '0 0 6px var(--apple-green)';
-
-                            // Play / Pause Icon & Wave animation
-                            const playIcon = document.getElementById('play-icon');
-                            const pauseIcon = document.getElementById('pause-icon');
-                            const waveAnim = document.getElementById('wave-anim');
-
-                            if (status.isPlaying) {
-                                playIcon.style.display = 'none';
-                                pauseIcon.style.display = 'block';
-                                waveAnim.style.display = 'flex';
-                            } else {
-                                playIcon.style.display = 'block';
-                                pauseIcon.style.display = 'none';
-                                waveAnim.style.display = 'none';
-                            }
-
-                            // Track Title / Reciter
-                            if (status.currentTrack) {
-                                document.getElementById('track-title').innerText = status.currentTrack.title;
-                                document.getElementById('track-reciter').innerText = status.currentTrack.reciterOrSubtitle;
-                                currentTrackId = status.currentTrack.id;
-                            } else {
-                                document.getElementById('track-title').innerText = 'اختر تلاوة للبدء';
-                                document.getElementById('track-reciter').innerText = 'بث حي من التلفاز';
-                                currentTrackId = null;
-                            }
-
-                            // Progress
-                            const elapsed = status.currentPositionMs;
-                            const duration = status.durationMs;
-                            const pct = Math.min(100, Math.max(0, status.progress * 100));
-                            document.getElementById('progress-fill').style.width = pct + '%';
-                            document.getElementById('time-elapsed').innerText = formatDuration(elapsed);
-                            document.getElementById('time-duration').innerText = formatDuration(duration);
-
-                            // Toggle Buttons Active Status
-                            toggleButtonActive('btn-shuffle', status.isShuffle);
-                            toggleButtonActive('btn-repeat', status.repeatMode !== 'OFF');
-
-                            // Night Mode Pill
-                            const nightPill = document.getElementById('btn-night-mode');
-                            const nightBadge = document.getElementById('night-mode-badge');
-                            if (status.isNightMode) {
-                                nightPill.classList.add('active');
-                                nightBadge.innerText = 'مفعل';
-                            } else {
-                                nightPill.classList.remove('active');
-                                nightBadge.innerText = 'معطل';
-                            }
-
-                            // Sleep Timer Segmented Control
-                            document.querySelectorAll('.timer-segment-btn').forEach(btn => btn.classList.remove('active'));
-                            if (status.sleepTimerMinutes) {
-                                const activeSegment = document.getElementById('timer-' + status.sleepTimerMinutes);
-                                if (activeSegment) activeSegment.classList.add('active');
-                            } else {
-                                document.getElementById('timer-off').classList.add('active');
-                            }
-
-                            // Volume Sync (only if user is not actively dragging the slider)
-                            if (!isDraggingVolume && status.volumePercent !== undefined) {
-                                const v = status.volumePercent;
-                                document.getElementById('vol-slider').value = v;
-                                document.getElementById('vol-badge').innerText = v + '%';
-                                updateVolumeIcon(v, status.isMuted);
-                            }
-
-                            // Storage availability info for Download/Quran TV card
-                            lastTvStorageStatus.canSave = status.canSaveToDownloads !== false;
-                            lastTvStorageStatus.availableBytes = status.availableSpaceBytes || -1;
-                            updateCastHintUi();
-
-                            // Highlight active item in playlist
-                            highlightPlayingTrack();
-                        })
-                        .catch(err => {
-                            document.getElementById('txt-status').innerText = 'انقطع الاتصال';
-                            document.getElementById('badge-status').style.color = 'var(--apple-red)';
-                            document.getElementById('badge-status').style.background = 'rgba(255, 69, 58, 0.12)';
-                            document.getElementById('dot-status').style.background = 'var(--apple-red)';
-                            document.getElementById('dot-status').style.boxShadow = '0 0 6px var(--apple-red)';
-                        });
-                }
-
-                function toggleButtonActive(id, isActive) {
-                    const btn = document.getElementById(id);
-                    if (isActive) {
-                        btn.classList.add('active');
-                    } else {
-                        btn.classList.remove('active');
-                    }
-                }
-
-                function highlightPlayingTrack() {
-                    const rows = document.querySelectorAll('.track-row');
-                    rows.forEach(r => r.classList.remove('playing'));
-                }
-
-                function formatDuration(ms) {
-                    if (!ms || isNaN(ms) || ms < 0) return '00:00';
-                    let totalSec = Math.floor(ms / 1000);
-                    let min = Math.floor(totalSec / 60);
-                    let sec = totalSec % 60;
-                    return (min < 10 ? '0' + min : min) + ':' + (sec < 10 ? '0' + sec : sec);
-                }
-
-                function loadTracks() {
-                    fetch('/api/tracks')
-                        .then(res => res.json())
-                        .then(data => {
-                            tracks = data;
-                            filterLocalPlaylist(document.getElementById('inp-search').value);
-                        })
-                        .catch(err => console.error('Failed to load tracks list:', err));
-                }
-
-                /* Phone Audio Casting & Permanent Download/Quran TV Saving Logic */
-                let castMode = 'save';
-                let isCastUploading = false;
-                let lastTvStorageStatus = { canSave: true, availableBytes: -1 };
-                let castResultHideTimer = null;
-
-                try {
-                    const savedPref = localStorage.getItem('qurantv_cast_mode');
-                    if (savedPref === 'temp' || savedPref === 'save') castMode = savedPref;
-                } catch (e) {}
-
-                function formatSpaceBytes(bytes) {
-                    if (!bytes || bytes < 0) return '';
-                    const gb = bytes / (1024 * 1024 * 1024);
-                    if (gb >= 1) return 'المتاح: ' + gb.toFixed(1) + ' GB';
-                    const mb = bytes / (1024 * 1024);
-                    return 'المتاح: ' + Math.round(mb) + ' MB';
-                }
-
-                function updateCastHintUi() {
-                    const hintRow = document.getElementById('cast-storage-hint');
-                    const hintPath = document.getElementById('cast-hint-path');
-                    const freeEl = document.getElementById('cast-free-space');
-                    const sub = document.getElementById('cast-mode-subtitle');
-
-                    if (castMode === 'save') {
-                        sub.innerText = 'تشغيل فوري وحفظ دائم في Download/Quran TV';
-                        if (lastTvStorageStatus.canSave === false) {
-                            hintRow.classList.add('warn');
-                            hintPath.innerText = 'يرجى منح إذن التخزين على التلفاز للحفظ الدائم';
-                        } else {
-                            hintRow.classList.remove('warn');
-                            hintPath.innerText = 'الحفظ في Download/Quran TV بنفس الاسم والغلاف';
-                        }
-                    } else {
-                        hintRow.classList.remove('warn');
-                        sub.innerText = 'تشغيل فوري مؤقت دون شغل مساحة الشاشة';
-                        hintPath.innerText = 'وضع البث المؤقت — لا يتم الحفظ في الذاكرة الدائمة';
-                    }
-                    freeEl.innerText = formatSpaceBytes(lastTvStorageStatus.availableBytes);
-                }
-
-                function setCastMode(mode) {
-                    castMode = (mode === 'temp') ? 'temp' : 'save';
-                    try { localStorage.setItem('qurantv_cast_mode', castMode); } catch (e) {}
-                    document.getElementById('cast-mode-save').classList.toggle('active', castMode === 'save');
-                    document.getElementById('cast-mode-temp').classList.toggle('active', castMode === 'temp');
-                    updateCastHintUi();
-                }
-
-                function showCastResultBanner(text, isWarn) {
-                    const pill = document.getElementById('cast-result-pill');
-                    pill.innerText = text;
-                    pill.className = 'cast-result-pill' + (isWarn ? ' warn' : '');
-                    pill.style.display = 'flex';
-                    clearTimeout(castResultHideTimer);
-                    castResultHideTimer = setTimeout(() => {
-                        pill.style.display = 'none';
-                    }, 5500);
-                }
-
-                function triggerAudioPicker() {
-                    if (isCastUploading) return;
-                    document.getElementById('file-picker').click();
-                }
-
-                function handleFileSelected(input) {
-                    if (!input.files || input.files.length === 0) return;
-                    const files = Array.from(input.files);
-                    input.value = '';
-                    uploadCastQueue(files);
-                }
-
-                async function uploadCastQueue(files) {
-                    if (isCastUploading || !files.length) return;
-                    isCastUploading = true;
-                    const uploadBtn = document.getElementById('btn-cast-upload');
-                    uploadBtn.style.opacity = '0.6';
-
-                    const total = files.length;
-                    let savedCount = 0;
-                    let tempCount = 0;
-                    let lastSavedName = '';
-                    let lastWarning = null;
-                    let lastError = null;
-
-                    for (let i = 0; i < total; i++) {
-                        try {
-                            const res = await uploadSingleAudio(files[i], i, total);
-                            if (res && res.status === 'success') {
-                                lastSavedName = res.savedFileName || files[i].name;
-                                if (res.savedPermanently) savedCount++;
-                                else tempCount++;
-                                if (res.warning) lastWarning = res.warning;
-                            } else {
-                                lastError = (res && res.message) ? res.message : 'فشل نقل الملف';
-                            }
-                        } catch (err) {
-                            lastError = 'تعذر الاتصال بالشاشة أثناء نقل ' + files[i].name;
-                        }
-                    }
-
-                    const progressBox = document.getElementById('cast-progress-box');
-                    setTimeout(() => {
-                        progressBox.style.display = 'none';
-                        pollStatus();
-                        loadTracks();
-                    }, 1600);
-
-                    if (lastError && savedCount === 0 && tempCount === 0) {
-                        showCastResultBanner(lastError, true);
-                    } else if (lastWarning) {
-                        showCastResultBanner(lastWarning, true);
-                    } else if (savedCount > 0) {
-                        const msg = total > 1
-                            ? ('تم حفظ ' + savedCount + ' تلاوة في Download/Quran TV وبدأ التشغيل')
-                            : ('تم الحفظ في Download/Quran TV: ' + lastSavedName);
-                        showCastResultBanner(msg, false);
-                    } else if (tempCount > 0) {
-                        const msg = total > 1
-                            ? ('تم إرسال ' + tempCount + ' تلاوة للتشغيل المؤقت')
-                            : ('تم البث المؤقت على التلفاز: ' + lastSavedName);
-                        showCastResultBanner(msg, false);
-                    }
-
-                    uploadBtn.style.opacity = '1';
-                    isCastUploading = false;
-                }
-
-                function uploadSingleAudio(file, index, total) {
-                    return new Promise((resolve, reject) => {
-                        const progressBox = document.getElementById('cast-progress-box');
-                        const filenameTxt = document.getElementById('cast-filename');
-                        const percentTxt = document.getElementById('cast-percent');
-                        const fillBar = document.getElementById('cast-prog-fill');
-                        const statusTxt = document.getElementById('cast-status-txt');
-
-                        const prefix = total > 1 ? ('(' + (index + 1) + '/' + total + ') ') : '';
-                        progressBox.style.display = 'flex';
-                        filenameTxt.innerText = prefix + file.name;
-                        percentTxt.innerText = '0%';
-                        fillBar.style.width = '0%';
-                        statusTxt.innerText = castMode === 'save'
-                            ? 'جاري النقل والحفظ في Download/Quran TV...'
-                            : 'جاري النقل للتشغيل المؤقت...';
-
-                        const xhr = new XMLHttpRequest();
-                        const playNowParam = (index === 0) ? 'true' : 'false';
-                        const url = '/api/cast_audio?filename=' + encodeURIComponent(file.name) +
-                            '&mode=' + encodeURIComponent(castMode) +
-                            '&playNow=' + playNowParam;
-
-                        xhr.open('POST', url, true);
-                        xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
-
-                        xhr.upload.onprogress = function(e) {
-                            if (e.lengthComputable) {
-                                const percent = Math.round((e.loaded / e.total) * 100);
-                                percentTxt.innerText = percent + '%';
-                                fillBar.style.width = percent + '%';
-                                if (percent >= 100) {
-                                    statusTxt.innerText = castMode === 'save'
-                                        ? 'اكتمل النقل، جاري الحفظ والتشغيل على الشاشة...'
-                                        : 'اكتمل النقل، جاري التشغيل على الشاشة...';
-                                }
-                            }
-                        };
-
-                        xhr.onload = function() {
-                            if (xhr.status >= 200 && xhr.status < 300) {
-                                percentTxt.innerText = '100%';
-                                fillBar.style.width = '100%';
-                                statusTxt.innerText = 'تم الإرسال بنجاح!';
-                                try {
-                                    resolve(JSON.parse(xhr.responseText));
-                                } catch (e) {
-                                    resolve({ status: 'success', savedFileName: file.name, savedPermanently: castMode === 'save' });
-                                }
-                            } else {
-                                statusTxt.innerText = 'فشل نقل الملف.';
-                                reject(new Error('HTTP ' + xhr.status));
-                            }
-                        };
-
-                        xhr.onerror = function() {
-                            statusTxt.innerText = 'تعذر الاتصال بالشاشة.';
-                            reject(new Error('Network error'));
-                        };
-
-                        xhr.send(file);
-                    });
-                }
-
-                setCastMode(castMode);
-
-                function syncPhoneTimeToTv() {
-                    try {
-                        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-                        fetch('/api/sync_time?epochMs=' + Date.now() + '&tz=' + encodeURIComponent(tz))
-                            .catch(() => {});
-                    } catch (e) {}
-                }
-
-                /* Physical Specular Rim Engine (specular-rim.ts + rim.ts port) */
-                (function initSpecularRims() {
-                    const IDENTITY = [1, 0, 0, 1];
-                    const TARGET = '.top-capsule,.btn-disc-primary,.btn-disc-secondary,.btn-toggle,.night-mode-pill,.timer-segment-btn.active,.cast-mode-btn.active,.btn-vol-action,.btn-vol-mute,.btn-cast-upload,.volume-badge,.cast-icon-badge';
-                    function multiply(a, b) {
-                        return [a[0]*b[0]+a[2]*b[1], a[1]*b[0]+a[3]*b[1], a[0]*b[2]+a[2]*b[3], a[1]*b[2]+a[3]*b[3]];
-                    }
-                    function intensity(nx, ny) {
-                        const dot = -(nx + ny) / Math.SQRT2;
-                        return 0.06 + 0.54 * Math.pow(Math.max(0, dot), 6) + 0.28 * Math.pow(Math.max(0, -dot), 6);
-                    }
-                    function boundary(x, y, w, h, radius) {
-                        const r = Math.max(0, Math.min(radius, w/2, h/2));
-                        const px = x - w/2, py = y - h/2, qx = Math.abs(px) - (w/2 - r), qy = Math.abs(py) - (h/2 - r);
-                        const ox = Math.max(qx, 0), oy = Math.max(qy, 0), length = Math.hypot(ox, oy);
-                        const distance = Math.min(Math.max(qx, qy), 0) + length - r;
-                        const nx = length > 0 ? Math.sign(px)*ox/length : qx > qy ? Math.sign(px) : 0;
-                        const ny = length > 0 ? Math.sign(py)*oy/length : qx > qy ? 0 : Math.sign(py);
-                        return { distance, nx, ny };
-                    }
-                    function sampleRim(x, y, w, h, r, m, dpr) {
-                        const { distance, nx, ny } = boundary(x, y, w, h, r);
-                        const det = m[0]*m[3] - m[1]*m[2];
-                        if (Math.abs(det) < 1e-8) return { coverage: 0, intensity: 0 };
-                        const sx = (m[3]*nx - m[1]*ny) / det, sy = (-m[2]*nx + m[0]*ny) / det;
-                        const norm = Math.hypot(sx, sy);
-                        if (!norm) return { coverage: 0, intensity: 0 };
-                        const d = distance / norm, aa = 1 / dpr;
-                        const coverage = Math.max(0, Math.min(1, 0.5 - (Math.abs(d + 0.5) - 0.5) / aa));
-                        return { coverage, intensity: intensity(sx/norm, sy/norm) };
-                    }
-                    function rasterRim(w, h, r, m, dpr) {
-                        const scale = Math.max(Math.hypot(m[0], m[1]), Math.hypot(m[2], m[3]), 0.01);
-                        const pw = Math.max(1, Math.ceil(w*dpr*scale - 1e-4)), ph = Math.max(1, Math.ceil(h*dpr*scale - 1e-4));
-                        const pixels = new Uint8ClampedArray(pw * ph * 4);
-                        const det = Math.abs(m[0]*m[3] - m[1]*m[2]);
-                        if (det < 1e-8) return { pixels, width: pw, height: ph };
-                        const inverseBound = Math.hypot(m[0], m[1], m[2], m[3]) / det;
-                        const band = (1 + 1/dpr) * inverseBound;
-                        const radius = Math.max(0, Math.min(r, w/2, h/2));
-                        for (let row = 0; row < ph; row++) {
-                            const y = (row + 0.5)*h/ph, dy = Math.max(radius - y, y - (h - radius), 0);
-                            const outer = radius - Math.sqrt(Math.max(0, Math.pow(radius + band, 2) - dy*dy));
-                            const inner = Math.max(band, radius - Math.sqrt(Math.max(0, Math.pow(Math.max(0, radius - band), 2) - dy*dy)));
-                            const full = y < band || y > h - band || dy > Math.max(0, radius - band);
-                            const left = Math.max(0, Math.floor(outer*pw/w));
-                            const leftEnd = Math.min(pw, Math.ceil(inner*pw/w));
-                            const right = Math.max(leftEnd, Math.floor((w - inner)*pw/w));
-                            const rightEnd = Math.min(pw, Math.ceil((w - outer)*pw/w));
-                            for (let col = full ? 0 : left; col < (full ? pw : rightEnd); col++) {
-                                if (!full && col >= leftEnd && col < right) { col = right - 1; continue; }
-                                const s = sampleRim((col + 0.5)*w/pw, y, w, h, radius, m, dpr);
-                                if (!s.coverage) continue;
-                                const at = (row*pw + col) * 4;
-                                pixels[at] = pixels[at+1] = pixels[at+2] = 255;
-                                pixels[at+3] = Math.round(255 * s.coverage * s.intensity);
-                            }
-                        }
-                        return { pixels, width: pw, height: ph };
-                    }
-                    function angle(v) {
-                        const n = parseFloat(v) || 0;
-                        return v.endsWith('turn') ? n*2*Math.PI : v.endsWith('rad') ? n : n*Math.PI/180;
-                    }
-                    function linear(el) {
-                        let res = IDENTITY;
-                        for (let node = el; node; node = node.parentElement) {
-                            const st = getComputedStyle(node);
-                            const tr = new DOMMatrix(st.transform === 'none' ? undefined : st.transform);
-                            const vals = st.scale && st.scale !== 'none' ? st.scale.split(/\s+/).map(Number) : [1];
-                            const rot = angle(st.rotate || '0'), c = Math.cos(rot), s = Math.sin(rot);
-                            const loc = multiply([c, s, -s, c], multiply([vals[0], 0, 0, vals[1] != null ? vals[1] : vals[0]], [tr.a, tr.b, tr.c, tr.d]));
-                            res = multiply(loc, res);
-                        }
-                        return res;
-                    }
-                    const owners = new Map();
-                    function draw(el, owner) {
-                        if (!el.isConnected || !el.getClientRects().length) return;
-                        const st = getComputedStyle(el);
-                        const w = parseFloat(st.width) || el.offsetWidth, h = parseFloat(st.height) || el.offsetHeight;
-                        if (w <= 0 || h <= 0) return;
-                        const rad = st.borderTopLeftRadius;
-                        const r = Math.min(w/2, h/2, rad.endsWith('%') ? parseFloat(rad)*Math.min(w, h)/100 : parseFloat(rad) || 0);
-                        const m = linear(el), dpr = devicePixelRatio || 1;
-                        const key = [w, h, r, dpr, ...m].map(n => n.toFixed(5)).join('|');
-                        if (key === owner.key) return;
-                        const frame = rasterRim(w, h, r, m, dpr);
-                        owner.canvas.width = frame.width; owner.canvas.height = frame.height;
-                        const ctx = owner.canvas.getContext('2d');
-                        if (!ctx) return;
-                        ctx.putImageData(new ImageData(frame.pixels, frame.width, frame.height), 0, 0);
-                        owner.key = key;
-                    }
-                    const resize = new ResizeObserver(entries => {
-                        for (const entry of entries) { const o = owners.get(entry.target); if (o) draw(entry.target, o); }
-                    });
-                    function discover() {
-                        for (const [el, o] of owners) {
-                            if (!el.isConnected || !el.matches(TARGET)) {
-                                resize.unobserve(el); o.canvas.remove(); el.removeAttribute('data-qf-rim'); owners.delete(el);
-                            }
-                        }
-                        document.querySelectorAll(TARGET).forEach(el => {
-                            const ex = owners.get(el);
-                            if (ex) { if (ex.canvas.parentElement !== el) el.append(ex.canvas); return; }
-                            const canvas = document.createElement('canvas');
-                            canvas.className = 'qf-specular-rim';
-                            canvas.setAttribute('aria-hidden', 'true');
-                            el.setAttribute('data-qf-rim', el.matches('.timer-segment-btn.active,.cast-mode-btn.active') ? 'nested' : 'single');
-                            el.append(canvas);
-                            const o = { canvas, key: '' }; owners.set(el, o); resize.observe(el); draw(el, o);
-                        });
-                    }
-                    const mutation = new MutationObserver(records => {
-                        let structural = false; const dirty = new Set();
-                        for (const rec of records) {
-                            const t = rec.target;
-                            if (t instanceof HTMLCanvasElement) continue;
-                            if (rec.type === 'childList') {
-                                if ([...rec.addedNodes, ...rec.removedNodes].some(n => !(n instanceof HTMLCanvasElement))) structural = true;
-                            } else if (t instanceof HTMLElement) {
-                                if (rec.attributeName === 'class') structural = true;
-                                for (const el of owners.keys()) if (el === t || t.contains(el)) dirty.add(el);
-                            }
-                        }
-                        if (structural) discover();
-                        for (const el of dirty) { const o = owners.get(el); if (o) draw(el, o); }
-                    });
-                    mutation.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['style', 'class', 'hidden', 'dir'] });
-                    addEventListener('resize', () => owners.forEach((o, el) => draw(el, o)));
-                    discover();
-                })();
-
-                syncPhoneTimeToTv();
-                setInterval(syncPhoneTimeToTv, 60000);
-                setInterval(pollStatus, 1000);
-                setInterval(loadTracks, 3000);
-                pollStatus();
-                loadTracks();
-            </script>
-        </body>
-        </html>
-    """.trimIndent()
-
 }

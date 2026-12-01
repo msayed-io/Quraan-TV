@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>تلفاز القرآن الكريم</title>
+<style>
+/* الخطوط: محلية بالكامل. لتضمين خط بعينه ضع ملف woff2 بجوار الصفحة وأضف src:url() في @font-face أدناه */
+@font-face{font-family:"QTV";src:local("SF Arabic"),local("IBM Plex Sans Arabic"),local("Noto Sans Arabic"),local("Cairo"),local("Tajawal"),local("Segoe UI");font-display:swap}
+:root{color-scheme:dark;--bg:#050506;--card:#1c1c1e;--card2:#2c2c2e;--tx:#fff;--tx2:rgba(235,235,245,.6);--ac:#0a84ff;--ok:#30d158;--bad:#ff453a;--solid:#2c2c2e;--tint:#0a84ff;--on-accent:#fff;--drop:rgba(0,0,0,.4);--rim:1}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html{background:var(--bg)}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--tx);font:500 16px/1.5 QTV,"SF Arabic","Noto Sans Arabic","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit}
+svg.i{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+svg.f{fill:currentColor;stroke:none}
+:focus-visible{outline:2px solid var(--ac);outline-offset:3px}
+
+/* مادة الزجاج: كل الكبسولات والدوائر. الحافة اللامعة تُرسم بالـcanvas فقط */
+.glass{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;padding:0;background:rgba(120,120,128,.26);-webkit-backdrop-filter:blur(24px) saturate(1.8);backdrop-filter:blur(24px) saturate(1.8);box-shadow:0 1px 3px var(--drop);cursor:pointer;transition:transform .3s cubic-bezier(.3,1.4,.5,1),background .2s,color .2s}
+.glass:active{transform:scale(.93)}
+.cap{height:44px;padding:0 16px;border-radius:22px;font-weight:600;font-size:15px}
+.circle{width:44px;height:44px;border-radius:50%}
+.circle.sm{width:36px;height:36px}
+.glass.on{background:rgba(10,132,255,.26);color:var(--ac)}
+.glass.tinted{background:var(--tint);color:var(--on-accent)}
+
+/* الهيدر: كبسولات عائمة. التدرّج العلوي الاحترافي (Progressive Top Blur) منقول حرفيًا من progressive-top-blur.md */
+/* ربط التوكنات: --bg موجود أعلاه ولم يُمس. --qf-top = نفس المسافة التي يبدأ بها شريط الكبسولات (.top). z-index الطبقة 9 أقل من 10 للكبسولات */
+:root { --qf-top: calc(env(safe-area-inset-top, 0px) + 12px); }
+
+/* No blanket background on any header. This independent non-interactive edge
+ * blends continuously into the document; each mask has a different radius. */
+.progressive-blur {
+  position: fixed; inset-inline: 0; top: 0;
+  height: calc(var(--qf-top) + 88px); z-index: 9; pointer-events: none;
+  --qf-fade: to bottom;
+  background: linear-gradient(var(--qf-fade), var(--bg), transparent);
+}
+.progressive-blur-bottom {
+  top: auto; bottom: 0; height: calc(108px + env(safe-area-inset-bottom));
+  --qf-fade: to top;
+}
+.progressive-blur i { display: none; position: absolute; inset: 0; }
+@supports ((backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px))) {
+  @supports ((mask-image: linear-gradient(black, transparent)) or (-webkit-mask-image: linear-gradient(black, transparent))) {
+    .progressive-blur { background: none; }
+    .progressive-blur i {
+      display: block; --qf-blur: 6px; --qf-from: 25%; --qf-to: 100%;
+      -webkit-backdrop-filter: blur(var(--qf-blur)) saturate(1.15);
+      backdrop-filter: blur(var(--qf-blur)) saturate(1.15);
+      -webkit-mask-image: linear-gradient(var(--qf-fade), black 0%, black var(--qf-from), transparent var(--qf-to));
+      mask-image: linear-gradient(var(--qf-fade), black 0%, black var(--qf-from), transparent var(--qf-to));
+    }
+    /* Bound the strong pass to its nonzero mask region. Two passes avoid
+       recursive multi-backdrop cost measured with five on software WebKit. */
+    .progressive-blur i:nth-child(2) { height: 70%; bottom: auto; --qf-blur: 22px; --qf-from: 0%; --qf-to: 100%; }
+    .progressive-blur-bottom i:nth-child(2) { top: auto; bottom: 0; }
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .progressive-blur { background: linear-gradient(var(--qf-fade), var(--bg) 25%, transparent); }
+  .progressive-blur i { display: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+.top{position:fixed;inset:0 0 auto;z-index:10;display:flex;justify-content:space-between;align-items:center;padding:calc(env(safe-area-inset-top,0px) + 12px) 16px 0;max-width:440px;margin:auto}
+.top .cap{cursor:default}
+.top .cap svg{color:var(--ac)}
+.st{cursor:default}
+.st i{width:9px;height:9px;border-radius:50%;background:var(--bad);box-shadow:0 0 0 3px rgba(255,69,58,.2)}
+.st[data-state=on] i{background:var(--ok);box-shadow:0 0 0 3px rgba(48,209,88,.2)}
+
+main{max-width:440px;margin:auto;padding:calc(env(safe-area-inset-top,0px) + 72px) 16px calc(env(safe-area-inset-bottom,0px) + 40px)}
+.cover{position:relative;width:min(62vw,244px);aspect-ratio:1;margin:10px auto 20px;border-radius:34px;overflow:hidden;display:grid;place-items:center;background:linear-gradient(150deg,#2b2b30,#0f0f11);box-shadow:0 26px 60px rgba(0,0,0,.65)}
+.cover svg{width:76px;height:76px;stroke-width:1.2;color:rgba(255,255,255,.5)}
+.cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.cover img[hidden]{display:none}
+h1{margin:0 6px 20px;font-size:17px;line-height:1.5;font-weight:600;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.card{background:var(--card);border-radius:30px;padding:18px 18px 20px}
+.seek{margin-bottom:14px}
+.times{display:flex;justify-content:space-between;margin-top:2px;font-size:12px;color:var(--tx2);font-variant-numeric:tabular-nums}
+.sl{position:relative;height:30px;display:flex;align-items:center;touch-action:none;cursor:pointer;flex:1}
+.sl .tk{position:relative;width:100%;height:6px;border-radius:3px;background:rgba(255,255,255,.18);transition:height .25s cubic-bezier(.3,1.4,.5,1)}
+.sl .fl{position:absolute;inset-block:0;right:0;width:calc(var(--p,0)*1%);border-radius:3px;background:#fff}
+.sl .kn{position:absolute;top:50%;right:calc(var(--p,0)*1%);width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.5);transform:translate(50%,-50%);transition:transform .25s cubic-bezier(.3,1.4,.5,1)}
+.sl.on .tk{height:12px}.sl.on .kn{transform:translate(50%,-50%) scale(1.45)}
+.sl.dim .fl,.sl.dim .kn{opacity:.4}
+.tr{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}
+.tr .circle{width:48px;height:48px}
+.tr .play{width:74px;height:74px;border-radius:50%;border:0;background:#fff;color:#000;display:grid;place-items:center;cursor:pointer;transition:transform .3s cubic-bezier(.3,1.4,.5,1)}
+.tr .play:active{transform:scale(.92)}.tr .play svg{width:30px;height:30px}
+.vol{display:flex;align-items:center;gap:10px}
+.vol .badge{height:30px;min-width:56px;padding:0 10px;border-radius:15px;font-size:13px;font-weight:600;cursor:default;font-variant-numeric:tabular-nums}
+
+.tools{display:flex;gap:10px;margin:16px 0 26px}
+.tools .cap{flex:1;height:52px;border-radius:26px;justify-content:center}
+.tools .circle{width:52px;height:52px}
+[aria-expanded=true]{background:rgba(120,120,128,.4)}
+
+.search{width:100%;height:50px;border-radius:25px;justify-content:flex-start;padding:0 16px;cursor:text;margin-bottom:12px}
+.search svg{color:var(--tx2)}
+.search input{flex:1;min-width:0;border:0;outline:0;background:none;font-size:16px}
+.search input::placeholder{color:var(--tx2)}
+.list{background:var(--card);border-radius:30px;padding:8px}
+.row{display:flex;align-items:center;gap:10px;width:100%;padding:12px 10px;border:0;border-radius:22px;background:none;text-align:start;cursor:pointer}
+.row.act{background:var(--card2)}
+.row .n{width:26px;text-align:center;font-size:14px;color:var(--tx2);flex:none}
+.row .tx{flex:1;min-width:0}
+.row b{display:block;font-size:16px;font-weight:600;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row small{display:block;font-size:12.5px;color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.star{width:40px;height:40px;border:0;border-radius:50%;background:none;display:grid;place-items:center;color:var(--tx2);cursor:pointer;flex:none}
+.star.f{color:#ffd60a}.star.f svg{fill:currentColor}
+.eq{display:flex;gap:2px;align-items:flex-end;height:14px;justify-content:center}
+.eq i{width:3px;height:100%;border-radius:2px;background:var(--ok);transform-origin:bottom;animation:eq .9s ease-in-out infinite alternate}
+.eq i:nth-child(2){animation-delay:-.3s}.eq i:nth-child(3){animation-delay:-.6s}
+.paused .eq i{animation-play-state:paused}
+@keyframes eq{from{transform:scaleY(.25)}to{transform:scaleY(1)}}
+.empty{padding:28px 16px;text-align:center;color:var(--tx2);font-size:14px}
+
+/* القائمة المنسدلة: مادة Regular كثيفة، بلا حافة لامعة */
+.menu{position:fixed;z-index:50;min-width:250px;max-width:calc(100vw - 24px);padding:6px;border-radius:20px;background:rgba(38,38,40,.9);-webkit-backdrop-filter:blur(48px) saturate(1.8);backdrop-filter:blur(48px) saturate(1.8);box-shadow:0 20px 56px rgba(0,0,0,.65),0 2px 10px rgba(0,0,0,.4);opacity:0;transform:scale(.4);transition:transform .42s cubic-bezier(.2,1.25,.35,1),opacity .16s}
+.menu.open{opacity:1;transform:none}
+.mi{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:6px 12px;border:0;border-radius:14px;background:none;text-align:start;cursor:pointer}
+.mi:hover,.mi:focus-visible{background:rgba(255,255,255,.1);outline:0}.mi:active{background:rgba(255,255,255,.16)}
+.mi span{flex:1;display:grid}.mi b{font-weight:500;font-size:16px}.mi small{font-size:12px;color:var(--tx2)}
+.mi .ck{width:18px;height:18px;color:var(--ac);stroke-width:2.4}
+.mi.acc{color:var(--ac)}
+.menu hr{border:0;height:.5px;margin:6px 12px;background:rgba(255,255,255,.16)}
+.mf{margin:2px 12px 6px;font-size:12px;line-height:1.6;color:var(--tx2)}
+
+.toast{position:fixed;inset-inline:0;margin-inline:auto;width:max-content;max-width:calc(100vw - 32px);bottom:calc(env(safe-area-inset-bottom,0px) + 22px);z-index:60;cursor:default;opacity:0;pointer-events:none;transform:translateY(14px) scale(.96);background:rgba(58,58,60,.85)}
+.toast.show{opacity:1;transform:none}
+
+/* === الحافة اللامعة: القواعد الثلاث حرفيًا من المواصفة 4.3 === */
+[data-qf-rim] > .qf-specular-rim{display:block;position:absolute;inset:0;width:100%;height:100%;border:0;padding:0;margin:0;border-radius:0;pointer-events:none;z-index:3;background:none;opacity:calc(clamp(0,var(--rim,1),1) * var(--qf-rim-layer,1) * var(--qf-rim-accessibility,1))}
+[data-qf-rim="nested"] > .qf-specular-rim{--qf-rim-layer:.85}
+@media (prefers-reduced-transparency:reduce){
+ :root{--qf-rim-accessibility:.5}
+ .glass[data-qf-rim]{background:var(--solid);-webkit-backdrop-filter:none;backdrop-filter:none}
+ .glass.tinted[data-qf-rim]{background:var(--tint);color:var(--on-accent)}
+ .menu{background:var(--solid);-webkit-backdrop-filter:none;backdrop-filter:none}
+}
+@media (prefers-reduced-motion:reduce){*{transition-duration:.01ms!important;animation:none!important}}
+</style>
+</head>
+<body>
+<!-- أيقونات SVG مدمجة (بلا أي اعتماد خارجي) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-note" viewBox="0 0 24 24"><path d="M9 18V6l10-2v12"/><circle cx="7" cy="18" r="2.2"/><circle cx="17" cy="16" r="2.2"/></symbol>
+<symbol id="i-book" viewBox="0 0 24 24"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H18v15H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H18v-3M10 3v6l1.8-1.3L13.6 9V3"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M6.8 5.5 L18.1 12 L6.8 18.5 Z" fill="currentColor" stroke="currentColor" stroke-linejoin="round" stroke-width="3"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.3" y="4" width="4.4" height="16" rx="1.7"/><rect x="13.3" y="4" width="4.4" height="16" rx="1.7"/></symbol>
+<symbol id="i-prev" viewBox="0 0 24 24"><path d="M21.25 6.6 L13.45 12 L21.25 17.4 Z M10.55 6.6 L2.75 12 L10.55 17.4 Z" fill="currentColor" stroke="currentColor" stroke-linejoin="round" stroke-width="2.2"/></symbol>
+<symbol id="i-next" viewBox="0 0 24 24"><path d="M2.75 6.6 L10.55 12 L2.75 17.4 Z M13.45 6.6 L21.25 12 L13.45 17.4 Z" fill="currentColor" stroke="currentColor" stroke-linejoin="round" stroke-width="2.2"/></symbol>
+<symbol id="i-shuffle" viewBox="0 0 24 24"><g stroke-width="2.1"><path d="M3 17H6C9.8 17 10.2 7 14 7H20"/><path d="M3 7H6C7.254 7 8.138 8.089 8.896 9.548"/><path d="M11.104 14.452C11.862 15.911 12.746 17 14 17H20"/><path d="M17.8 4.2 20.6 7 17.8 9.8"/><path d="M17.8 14.2 20.6 17 17.8 19.8"/></g></symbol>
+<symbol id="i-repeat" viewBox="0 0 24 24"><g stroke-width="2.1"><path d="M3.5 12.5V11A4 4 0 0 1 7.5 7H20.5"/><path d="M17.5 4 20.5 7 17.5 10"/><path d="M20.5 11.5V13A4 4 0 0 1 16.5 17H3.5"/><path d="M6.5 14 3.5 17 6.5 20"/></g></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a7 7 0 0 0 10.7 10.7z"/></symbol>
+<symbol id="i-timer" viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4.3l2.6 1.6M9.5 2.5h5"/></symbol>
+<symbol id="i-xc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9 9l6 6M15 9l-6 6"/></symbol>
+<symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 17.9 8.3 4.9 4.9 0 0 1 17.5 18M12 20v-8M8.8 14.8l3.2-3.2 3.2 3.2"/></symbol>
+<symbol id="i-save" viewBox="0 0 24 24"><path d="M12 4v10M8 10.5l4 4 4-4M5 17v1.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V17"/></symbol>
+<symbol id="i-temp" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M10.2 8.8v6.4l5-3.2z"/></symbol>
+<symbol id="i-files" viewBox="0 0 24 24"><path d="M3.5 7A1.5 1.5 0 0 1 5 5.5h4l2 2.5h8A1.5 1.5 0 0 1 20.5 9.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/></symbol>
+<symbol id="i-spk" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5l5 4v-13l-5 4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></symbol>
+<symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5l5 4v-13l-5 4zM16 9.5l5 5M21 9.5l-5 5"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
+<symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9 6.8 19.7l1-5.9L3.5 9.7l5.9-.8z"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+<symbol id="i-ud" viewBox="0 0 24 24"><path d="M8 10l4-4 4 4M8 14l4 4 4-4"/></symbol>
+</defs></svg>
+
+<div class="progressive-blur progressive-blur-top" aria-hidden="true"><i></i><i></i></div>
+<header class="top">
+  <div class="glass cap"><svg class="i"><use href="#i-note"/></svg><span>تلفاز القرآن الكريم</span></div>
+  <div class="glass circle sm st" id="status" data-state="off" role="status" aria-label="غير متصل" title="غير متصل"><i></i></div>
+</header>
+
+<main>
+  <div class="cover" id="coverBox"><svg class="i"><use href="#i-book"/></svg><img id="cover" alt="" hidden onload="this.hidden=false" onerror="this.hidden=true"></div>
+  <h1 id="title"></h1>
+
+  <section class="card" aria-label="التحكم في التشغيل">
+    <div class="seek">
+      <div class="sl" id="seek" role="slider" tabindex="0" aria-label="موضع التشغيل" aria-valuemin="0" aria-valuemax="100"><div class="tk"><div class="fl"></div><div class="kn"></div></div></div>
+      <div class="times"><span id="tNow">00:23</span><span id="tAll">04:12</span></div>
+    </div>
+    <div class="tr">
+      <button class="glass circle" id="shuffle" aria-label="تشغيل عشوائي" aria-pressed="false"><svg class="i"><use href="#i-shuffle"/></svg></button>
+      <button class="glass circle" id="prev" aria-label="المقطع السابق"><svg class="i f"><use href="#i-prev"/></svg></button>
+      <button class="play" id="play" aria-label="تشغيل"><svg class="i f"><use href="#i-play"/></svg></button>
+      <button class="glass circle" id="next" aria-label="المقطع التالي"><svg class="i f"><use href="#i-next"/></svg></button>
+      <button class="glass circle" id="repeat" aria-label="تكرار" aria-pressed="false"><svg class="i"><use href="#i-repeat"/></svg></button>
+    </div>
+    <div class="vol">
+      <button class="glass circle sm" id="mute" aria-label="كتم الصوت" aria-pressed="false"><svg class="i"><use href="#i-spk"/></svg></button>
+      <div class="sl" id="volume" role="slider" tabindex="0" aria-label="مستوى الصوت" aria-valuemin="0" aria-valuemax="100"><div class="tk"><div class="fl"></div><div class="kn"></div></div></div>
+      <span class="glass cap badge" id="vPct" aria-live="polite">63%</span>
+    </div>
+  </section>
+
+  <div class="tools">
+    <button class="glass circle" id="night" aria-label="نمط الاستماع الليلي" aria-pressed="false" title="نمط الاستماع الليلي"><svg class="i"><use href="#i-moon"/></svg></button>
+    <button class="glass cap" id="sleep" aria-haspopup="menu" aria-expanded="false" aria-label="مؤقت النوم"><svg class="i"><use href="#i-timer"/></svg><span id="sleepLbl">مؤقت النوم</span><svg class="i" style="width:16px;height:16px;opacity:.6"><use href="#i-ud"/></svg></button>
+    <button class="glass cap tinted" id="send" aria-haspopup="menu" aria-expanded="false"><svg class="i"><use href="#i-cloud"/></svg><span>إرسال تلاوة</span></button>
+  </div>
+
+  <label class="glass cap search"><svg class="i"><use href="#i-search"/></svg><input id="q" type="search" placeholder="ابحث باسم السورة، القارئ…" autocomplete="off" enterkeyhint="search"></label>
+  <section class="list" id="list" aria-label="قائمة السور"></section>
+</main>
+
+<input type="file" id="files" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac" multiple hidden>
+<div class="glass cap toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+/* ===== الحافة اللامعة (rim): نسخة JS حرفية من specular-rim.ts + rim.ts بلا أي تغيير في الثوابت ===== */
+const IDENTITY=[1,0,0,1];
+function multiply(a,b){return [a[0]*b[0]+a[2]*b[1],a[1]*b[0]+a[3]*b[1],a[0]*b[2]+a[2]*b[3],a[1]*b[2]+a[3]*b[3]];}
+function intensity(nx,ny){const dot=-(nx+ny)/Math.SQRT2;return .06+.54*Math.max(0,dot)**6+.28*Math.max(0,-dot)**6;}
+function boundary(x,y,w,h,radius){
+  const r=Math.max(0,Math.min(radius,w/2,h/2));
+  const px=x-w/2,py=y-h/2,qx=Math.abs(px)-(w/2-r),qy=Math.abs(py)-(h/2-r);
+  const ox=Math.max(qx,0),oy=Math.max(qy,0),length=Math.hypot(ox,oy);
+  const distance=Math.min(Math.max(qx,qy),0)+length-r;
+  const nx=length>0?Math.sign(px)*ox/length:qx>qy?Math.sign(px):0;
+  const ny=length>0?Math.sign(py)*oy/length:qx>qy?0:Math.sign(py);
+  return {distance,nx,ny};
+}
+function sampleRim(x,y,w,h,r,m=IDENTITY,dpr=1){
+  const {distance,nx,ny}=boundary(x,y,w,h,r);
+  const det=m[0]*m[3]-m[1]*m[2];
+  if(Math.abs(det)<1e-8)return {coverage:0,intensity:0};
+  const sx=(m[3]*nx-m[1]*ny)/det,sy=(-m[2]*nx+m[0]*ny)/det;
+  const norm=Math.hypot(sx,sy);
+  if(!norm)return {coverage:0,intensity:0};
+  const d=distance/norm,aa=1/dpr;
+  const coverage=Math.max(0,Math.min(1,.5-(Math.abs(d+.5)-.5)/aa));
+  return {coverage,intensity:intensity(sx/norm,sy/norm)};
+}
+function rasterRim(w,h,r,m=IDENTITY,dpr=1){
+  const scale=Math.max(Math.hypot(m[0],m[1]),Math.hypot(m[2],m[3]),.01);
+  const pw=Math.max(1,Math.ceil(w*dpr*scale-1e-4)),ph=Math.max(1,Math.ceil(h*dpr*scale-1e-4));
+  const pixels=new Uint8ClampedArray(pw*ph*4);
+  const det=Math.abs(m[0]*m[3]-m[1]*m[2]);
+  if(det<1e-8)return {pixels,width:pw,height:ph};
+  const inverseBound=Math.hypot(...m)/det;
+  const band=(1+1/dpr)*inverseBound;
+  const radius=Math.max(0,Math.min(r,w/2,h/2));
+  for(let row=0;row<ph;row++){
+    const y=(row+.5)*h/ph,dy=Math.max(radius-y,y-(h-radius),0);
+    const outer=radius-Math.sqrt(Math.max(0,(radius+band)**2-dy*dy));
+    const inner=Math.max(band,radius-Math.sqrt(Math.max(0,Math.max(0,radius-band)**2-dy*dy)));
+    const full=y<band||y>h-band||dy>Math.max(0,radius-band);
+    const left=Math.max(0,Math.floor(outer*pw/w));
+    const leftEnd=Math.min(pw,Math.ceil(inner*pw/w));
+    const right=Math.max(leftEnd,Math.floor((w-inner)*pw/w));
+    const rightEnd=Math.min(pw,Math.ceil((w-outer)*pw/w));
+    for(let col=full?0:left;col<(full?pw:rightEnd);col++){
+      if(!full&&col>=leftEnd&&col<right){col=right-1;continue;}
+      const s=sampleRim((col+.5)*w/pw,y,w,h,radius,m,dpr);
+      if(!s.coverage)continue;
+      const at=(row*pw+col)*4;
+      pixels[at]=pixels[at+1]=pixels[at+2]=255;
+      pixels[at+3]=Math.round(255*s.coverage*s.intensity);
+    }
+  }
+  return {pixels,width:pw,height:ph};
+}
+/* قائمة opt-in بالاسم: الكبسولات والدوائر وشارة النسبة فقط. لا بطاقات ولا قوائم ولا نصوص */
+const TARGET='.glass.cap,.glass.circle';
+function angle(value){const n=parseFloat(value)||0;return value.endsWith('turn')?n*2*Math.PI:value.endsWith('rad')?n:n*Math.PI/180;}
+function linear(element){
+  let result=IDENTITY;
+  for(let node=element;node;node=node.parentElement){
+    const style=getComputedStyle(node),transform=new DOMMatrix(style.transform==='none'?undefined:style.transform);
+    const values=style.scale&&style.scale!=='none'?style.scale.split(/\s+/).map(Number):[1];
+    const rotation=angle(style.rotate||'0'),c=Math.cos(rotation),s=Math.sin(rotation);
+    const local=multiply([c,s,-s,c],multiply([values[0],0,0,values[1]??values[0]],[transform.a,transform.b,transform.c,transform.d]));
+    result=multiply(local,result);
+  }
+  return result;
+}
+function observeRims(){
+  const owners=new Map();let stopped=false,animationFrame=0;
+  function draw(element,owner){
+    if(!element.isConnected||!element.getClientRects().length)return;
+    const style=getComputedStyle(element);
+    const w=parseFloat(style.width)||element.offsetWidth,h=parseFloat(style.height)||element.offsetHeight;
+    if(w<=0||h<=0)return;
+    const radius=style.borderTopLeftRadius;
+    const r=Math.min(w/2,h/2,radius.endsWith('%')?parseFloat(radius)*Math.min(w,h)/100:parseFloat(radius)||0);
+    const m=linear(element),dpr=devicePixelRatio||1;
+    const key=[w,h,r,dpr,...m].map(n=>n.toFixed(5)).join('|');
+    if(key===owner.key)return;
+    const frame=rasterRim(w,h,r,m,dpr);
+    owner.canvas.width=frame.width;owner.canvas.height=frame.height;
+    const context=owner.canvas.getContext('2d');
+    if(!context)return;
+    context.putImageData(new ImageData(frame.pixels,frame.width,frame.height),0,0);
+    owner.key=key;
+  }
+  function refresh(){if(!stopped)owners.forEach((owner,element)=>draw(element,owner));}
+  const resize=new ResizeObserver(entries=>{for(const entry of entries){const element=entry.target,owner=owners.get(element);if(owner)draw(element,owner);}});
+  function discover(){
+    for(const [element,owner] of owners)if(!element.isConnected||!element.matches(TARGET)){resize.unobserve(element);owner.canvas.remove();element.removeAttribute('data-qf-rim');owners.delete(element);}
+    document.querySelectorAll(TARGET).forEach(element=>{
+      const existing=owners.get(element);
+      if(existing){if(existing.canvas.parentElement!==element)element.append(existing.canvas);return;}
+      const canvas=document.createElement('canvas');canvas.className='qf-specular-rim';canvas.setAttribute('aria-hidden','true');
+      element.setAttribute('data-qf-rim',element.matches('.lg-tab-lens,.lg-segmented-thumb,.seg [aria-selected=true],.mini .on')?'nested':'single');
+      element.append(canvas);const owner={canvas,key:''};owners.set(element,owner);resize.observe(element);draw(element,owner);
+    });
+  }
+  const mutation=new MutationObserver(records=>{
+    if(stopped)return;
+    let structural=false;const dirty=new Set();
+    for(const record of records){
+      const target=record.target;
+      if(target instanceof HTMLCanvasElement)continue;
+      if(record.type==='childList'){
+        if([...record.addedNodes,...record.removedNodes].some(n=>!(n instanceof HTMLCanvasElement)))structural=true;
+      }else if(target instanceof HTMLElement){
+        if(record.attributeName==='class'||record.attributeName==='aria-selected')structural=true;
+        for(const element of owners.keys())if(element===target||target.contains(element))dirty.add(element);
+      }
+    }
+    if(structural)discover();
+    for(const element of dirty){const owner=owners.get(element);if(owner)draw(element,owner);}
+  });
+  mutation.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['style','class','aria-selected','hidden','dir']});
+  const animated=new Set();
+  function animate(){
+    animationFrame=0;if(stopped)return;
+    let active=false;
+    for(const [element,owner] of owners){
+      let moving=false;
+      for(let node=element;node;node=node.parentElement){if(node.getAnimations().some(a=>a.playState==='running')){moving=true;break;}}
+      if(moving||animated.has(element))draw(element,owner);
+      if(moving){animated.add(element);active=true;}else animated.delete(element);
+    }
+    if(active)animationFrame=requestAnimationFrame(animate);
+  }
+  function wake(){if(!animationFrame)animationFrame=requestAnimationFrame(animate);}
+  document.addEventListener('transitionrun',wake,true);document.addEventListener('animationstart',wake,true);
+  for(const name of ['transitionend','transitioncancel','animationend','animationcancel'])document.addEventListener(name,refresh,true);
+  addEventListener('resize',refresh);document.fonts?.ready.then(()=>{if(!stopped){discover();refresh();}});
+  discover();
+  return ()=>{
+    stopped=true;cancelAnimationFrame(animationFrame);resize.disconnect();mutation.disconnect();
+    document.removeEventListener('transitionrun',wake,true);document.removeEventListener('animationstart',wake,true);removeEventListener('resize',refresh);
+    for(const name of ['transitionend','transitioncancel','animationend','animationcancel'])document.removeEventListener(name,refresh,true);
+    owners.forEach((owner,element)=>{owner.canvas.remove();element.removeAttribute('data-qf-rim');});owners.clear();
+  };
+}
+
+/* ===== واجهة الريموت ===== */
+/* بيانات المعاينة فقط: تُستبدل ببيانات التلفاز. كل فعل يُبثّ كحدث 'qtv' على document: detail={type,value} */
+const T=[
+ {id:1,t:'﴿قد قالها الذين من قبلهم فما..﴾ - فجرية بصوت الشيخ',s:'﴿قد قالها الذين من قبلهم فما..﴾ - تلاوة خاشعة',f:0},
+ {id:2,t:'﴿آلآن وقد عصيت قبل وكنت..﴾ - التلاوة الشهيرة كاملة',s:'﴿آلآن وقد عصيت قبل وكنت..﴾ - التلاوة الشهيرة كاملة • محفوظ',f:0},
+ {id:3,t:'سورة الكهف - مشاري العفاسي',s:'تلاوة كاملة',f:1},
+ {id:4,t:'سورة يس - ماهر المعيقلي',s:'تلاوة كاملة',f:0}];
+const S={play:false,shuf:false,rep:false,vol:63,mute:false,night:false,sleep:'off',mode:'save',pos:23,dur:252,cur:2,free:'3.4 GB'};
+const $=s=>document.querySelector(s);
+const emit=(type,value)=>document.dispatchEvent(new CustomEvent('qtv',{detail:{type,value}}));
+const fmt=s=>String(Math.floor(s/60)).padStart(2,'0')+':'+String(Math.floor(s%60)).padStart(2,'0');
+const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const icon=(n,c='')=>`<svg class="i ${c}"><use href="#i-${n}"/></svg>`;
+const setUse=(b,n)=>b.querySelector('use').setAttribute('href','#i-'+n);
+let tt;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('show'),2000);}
+function flag(el,on){el.classList.toggle('on',on);el.setAttribute('aria-pressed',on);}
+
+/* المقابض: شريط بفلسفة آبل. يتسع عند اللمس ويكبر المقبض */
+function slider(el,set){
+  const at=e=>{const b=el.getBoundingClientRect();return Math.min(1,Math.max(0,(b.right-e.clientX)/b.width));};
+  el.addEventListener('pointerdown',e=>{el.setPointerCapture(e.pointerId);el.classList.add('on');set(at(e),false);});
+  el.addEventListener('pointermove',e=>{if(el.classList.contains('on'))set(at(e),false);});
+  el.addEventListener('pointerup',e=>{if(el.classList.contains('on')){el.classList.remove('on');set(at(e),true);}});
+  el.addEventListener('pointercancel',()=>el.classList.remove('on'));
+  el.addEventListener('keydown',e=>{const d={ArrowLeft:.05,ArrowUp:.05,ArrowRight:-.05,ArrowDown:-.05}[e.key];if(d){e.preventDefault();set(Math.min(1,Math.max(0,+el.getAttribute('aria-valuenow')/100+d)),true);}});
+}
+function paint(el,v){el.style.setProperty('--p',v*100);el.setAttribute('aria-valuenow',Math.round(v*100));}
+function renderSeek(){paint($('#seek'),S.pos/S.dur);$('#tNow').textContent=fmt(S.pos);$('#tAll').textContent=fmt(S.dur);}
+function renderVol(){paint($('#volume'),S.vol/100);$('#vPct').textContent=S.vol+'%';$('#volume').classList.toggle('dim',S.mute);setUse($('#mute'),S.mute||!S.vol?'mute':'spk');flag($('#mute'),S.mute);}
+slider($('#seek'),(v,end)=>{S.pos=v*S.dur;renderSeek();if(end)emit('seek',Math.round(S.pos));});
+slider($('#volume'),(v,end)=>{S.vol=Math.round(v*100);if(S.mute&&S.vol)S.mute=false;renderVol();if(end)emit('volume',S.vol);});
+
+/* أزرار التشغيل */
+$('#play').onclick=()=>{S.play=!S.play;setUse($('#play'),S.play?'pause':'play');$('#play').setAttribute('aria-label',S.play?'إيقاف مؤقت':'تشغيل');$('#list').classList.toggle('paused',!S.play);emit(S.play?'play':'pause');};
+$('#prev').onclick=()=>emit('prev');$('#next').onclick=()=>emit('next');
+$('#shuffle').onclick=()=>{S.shuf=!S.shuf;flag($('#shuffle'),S.shuf);emit('shuffle',S.shuf);};
+$('#repeat').onclick=()=>{S.rep=!S.rep;flag($('#repeat'),S.rep);emit('repeat',S.rep);};
+$('#mute').onclick=()=>{S.mute=!S.mute;renderVol();emit('mute',S.mute);};
+$('#night').onclick=()=>{S.night=!S.night;flag($('#night'),S.night);toast(S.night?'تم تفعيل نمط الاستماع الليلي':'تم إيقاف نمط الاستماع الليلي');emit('night',S.night);};
+
+/* القوائم المنسدلة الفعلية: تنبثق من نقطة الزر بحركة نابضة */
+let M=null;
+function closeMenu(){if(!M)return;const m=M;M=null;m.el.classList.remove('open');m.btn.setAttribute('aria-expanded','false');setTimeout(()=>m.el.remove(),200);}
+function menu(btn,items,foot,pick){
+  if(M){const same=M.btn===btn;closeMenu();if(same)return;}
+  const el=document.createElement('div');el.className='menu';el.setAttribute('role','menu');
+  el.innerHTML=items.map(x=>x.sep?'<hr>':`<button class="mi${x.acc?' acc':''}" data-v="${x.v}" role="${x.c===undefined?'menuitem':'menuitemradio'}"${x.c===undefined?'':` aria-checked="${!!x.c}"`}>${icon(x.i)}<span><b>${x.t}</b>${x.s?`<small>${x.s}</small>`:''}</span>${x.c?icon('check','ck'):''}</button>`).join('')+(foot?`<p class="mf">${foot}</p>`:'');
+  document.body.append(el);
+  const r=btn.getBoundingClientRect(),w=el.offsetWidth,h=el.offsetHeight,vw=innerWidth,vh=innerHeight;
+  const left=Math.min(Math.max(12,r.right-w),vw-w-12);
+  const up=r.bottom+8+h>vh-12&&r.top-8-h>12;
+  el.style.left=left+'px';el.style.top=(up?r.top-8-h:r.bottom+8)+'px';
+  el.style.transformOrigin=`${r.left+r.width/2-left}px ${up?h:0}px`;
+  btn.setAttribute('aria-expanded','true');M={el,btn};
+  requestAnimationFrame(()=>el.classList.add('open'));
+  el.querySelector('.mi[aria-checked=true],.mi')?.focus({preventScroll:true});
+  el.addEventListener('click',e=>{const b=e.target.closest('.mi');if(!b)return;closeMenu();pick(b.dataset.v);});
+}
+addEventListener('pointerdown',e=>{if(M&&!M.el.contains(e.target)&&!M.btn.contains(e.target))closeMenu();},true);
+addEventListener('keydown',e=>{if(e.key==='Escape'&&M){const b=M.btn;closeMenu();b.focus();}else if(M&&(e.key==='ArrowDown'||e.key==='ArrowUp')){e.preventDefault();const L=[...M.el.querySelectorAll('.mi')],i=L.indexOf(document.activeElement);L[(i+(e.key==='ArrowDown'?1:-1)+L.length)%L.length].focus();}});
+addEventListener('resize',closeMenu);addEventListener('scroll',closeMenu,{passive:true});
+
+/* مؤقت النوم: قائمة اختيار منبثقة (Pop-Up) تعرض القيمة الحالية على الزر */
+const SL={off:['إيقاف المؤقت','مؤقت النوم'],15:['بعد 15 دقيقة','15 د'],30:['بعد 30 دقيقة','30 د'],45:['بعد 45 دقيقة','45 د'],60:['بعد ساعة','ساعة']};
+$('#sleep').onclick=e=>menu(e.currentTarget,[
+  {v:'off',t:SL.off[0],i:'xc',c:S.sleep==='off'},{sep:1},
+  ...['15','30','45','60'].map(k=>({v:k,t:SL[k][0],i:'timer',c:S.sleep===k}))],'',v=>{
+  S.sleep=v;$('#sleepLbl').textContent=SL[v][1];$('#sleep').classList.toggle('on',v!=='off');
+  toast(v==='off'?'تم إيقاف مؤقت النوم':'سيتوقف التشغيل '+SL[v][0]);emit('sleep',v==='off'?0:+v);});
+
+/* إرسال الصوتيات: وضع الحفظ + اختيار الملفات */
+$('#send').onclick=e=>menu(e.currentTarget,[
+  {v:'save',t:'تشغيل + حفظ',s:'Download/Quran TV',i:'save',c:S.mode==='save'},
+  {v:'temp',t:'تشغيل مؤقت فقط',s:'بدون حفظ على التلفاز',i:'temp',c:S.mode==='temp'},{sep:1},
+  {v:'files',t:'اختيار ملفات…',i:'files',acc:1}],
+  `المتاح: <bdi>${S.free}</bdi>. يُحفظ بنفس الاسم والغلاف.`,v=>{
+  if(v==='files'){$('#files').click();return;}
+  S.mode=v;toast(v==='save'?'سيتم الحفظ في Download/Quran TV':'تشغيل مؤقت دون حفظ');emit('upload-mode',v);});
+$('#files').onchange=e=>{const f=[...e.target.files];if(f.length){toast('تم اختيار '+f.length+(f.length>2?' ملفات':' ملف'));emit('files',{files:f,mode:S.mode});}e.target.value='';};
+
+/* البحث وقائمة السور */
+function renderList(){
+  const q=$('#q').value.trim().toLowerCase(),L=T.filter(x=>!q||(x.t+x.s).toLowerCase().includes(q));
+  $('#list').innerHTML=L.length?L.map(x=>`<div class="row${x.id===S.cur?' act':''}" data-id="${x.id}" role="button" tabindex="0"><span class="n">${x.id===S.cur?'<span class="eq"><i></i><i></i><i></i></span>':x.id}</span><span class="tx"><b>${esc(x.t)}</b>${x.id===S.cur?`<small>${esc(x.s)}</small>`:''}</span><button class="star${x.f?' f':''}" data-star="${x.id}" aria-label="المفضلة" aria-pressed="${!!x.f}">${icon('star')}</button></div>`).join(''):'<p class="empty">لا توجد نتائج. جرّب اسم سورة أو قارئ آخر.</p>';
+}
+function showTrack(){const x=T.find(y=>y.id===S.cur);$('#title').textContent=x.t;}
+$('#q').oninput=()=>{renderList();emit('search',$('#q').value);};
+$('#list').onclick=e=>{
+  const s=e.target.closest('[data-star]');
+  if(s){const x=T.find(y=>y.id==s.dataset.star);x.f=x.f?0:1;renderList();emit('favorite',{id:x.id,on:!!x.f});return;}
+  const r=e.target.closest('.row');if(r){S.cur=+r.dataset.id;showTrack();renderList();emit('select',S.cur);}
+};
+$('#list').onkeydown=e=>{if((e.key==='Enter'||e.key===' ')&&e.target.classList.contains('row')){e.preventDefault();e.target.click();}};
+
+/* واجهة للمطوّر: لربط البيانات الحقيقية */
+window.QTV={
+  status:on=>{const s=$('#status');s.dataset.state=on?'on':'off';const t=on?'متصل':'غير متصل';s.setAttribute('aria-label',t);s.title=t;},
+  cover:src=>{$('#cover').src=src;},
+  progress:(pos,dur)=>{S.pos=pos;S.dur=dur||S.dur;renderSeek();},
+  volume:(v,muted)=>{S.vol=v;S.mute=!!muted;renderVol();},
+  free:t=>{S.free=t;}
+};
+showTrack();renderList();renderSeek();renderVol();
+observeRims();
+</script>
+</body>
+</html>

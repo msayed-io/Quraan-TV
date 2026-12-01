@@ -9,9 +9,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,8 +24,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -48,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -117,9 +120,9 @@ fun PlayerControlPanel(
     var showMoreMenu by remember { mutableStateOf(false) }
 
     // Asynchronous embedded artwork & video thumbnail extraction
-    var artworkBitmap by remember(track?.filePath, track?.uri) { mutableStateOf<Bitmap?>(null) }
+    var artworkBitmap by remember(track?.filePath, track?.uri, track?.sizeBytes) { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(track?.filePath, track?.uri) {
+    LaunchedEffect(track?.filePath, track?.uri, track?.sizeBytes) {
         val path = track?.filePath.orEmpty()
         val uri = track?.uri
         if (path.isNotBlank() || uri != null) {
@@ -349,117 +352,147 @@ fun PlayerControlPanel(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Main Surah Display Hero Card (Apple Full-Bleed Artwork Card #2C2C2E)
+            // Main Surah Display Hero Card (Same compact footprint, crisp uncropped artwork)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .clip(RoundedCornerShape(22.dp))
                     .background(AppleTertiaryBackground)
-                    .border(BorderStroke(1.dp, AppleSubtleBorder), RoundedCornerShape(22.dp)),
-                contentAlignment = Alignment.Center
+                    .border(BorderStroke(1.dp, AppleSubtleBorder), RoundedCornerShape(22.dp))
             ) {
                 val artwork = artworkBitmap
 
-                // 1. Full-Bleed Artwork Cover Image / Ambient Backdrop
-                if (artwork != null) {
-                    Image(
-                        bitmap = artwork.asImageBitmap(),
-                        contentDescription = "غلاف المقطع",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    // Fallback Ambient Islamic Geometric / Gradient Background
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // 1. Dedicated Artwork Stage (Never covered by bottom text fog/scrim)
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color(0xFF2C2C2E),
-                                        Color(0xFF1C1C1E)
-                                    )
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .background(Color(0xFF161618)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (artwork != null && !artwork.isRecycled) {
+                            val isWideLandscape = artwork.width > artwork.height * 1.25f
+                            if (isWideLandscape) {
+                                Image(
+                                    bitmap = artwork.asImageBitmap(),
+                                    contentDescription = "غلاف المقطع",
+                                    contentScale = ContentScale.Crop,
+                                    filterQuality = FilterQuality.High,
+                                    modifier = Modifier.fillMaxSize()
                                 )
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.MenuBook,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.15f),
-                            modifier = Modifier.size(72.dp)
-                        )
-                    }
-                }
+                            } else {
+                                BoxWithConstraints(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(top = 10.dp, start = 14.dp, end = 14.dp, bottom = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    val imgRatio = (artwork.width.toFloat() / artwork.height.coerceAtLeast(1))
+                                        .coerceIn(0.4f, 2.5f)
+                                    val availRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 1f
+                                    val fittedModifier = if (availRatio >= imgRatio) {
+                                        Modifier
+                                            .fillMaxHeight()
+                                            .aspectRatio(imgRatio)
+                                    } else {
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(imgRatio)
+                                    }
+                                    Image(
+                                        bitmap = artwork.asImageBitmap(),
+                                        contentDescription = "غلاف المقطع",
+                                        contentScale = ContentScale.Crop,
+                                        filterQuality = FilterQuality.High,
+                                        modifier = fittedModifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .border(
+                                                BorderStroke(0.5.dp, Color.White.copy(alpha = 0.16f)),
+                                                RoundedCornerShape(14.dp)
+                                            )
+                                    )
+                                }
+                            }
+                        } else {
+                            // Fallback Ambient Dark Backdrop
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                Color(0xFF2C2C2E),
+                                                Color(0xFF1C1C1E)
+                                            )
+                                        )
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.16f),
+                                    modifier = Modifier.size(64.dp)
+                                )
+                            }
+                        }
 
-                // 2. Buffering Indicator Overlay (if active)
-                if (state.isBuffering) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.45f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(36.dp),
-                            color = AppleTextPrimary,
-                            strokeWidth = 3.dp
-                        )
-                    }
-                }
+                        // Buffering Indicator Overlay (if active)
+                        if (state.isBuffering) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.45f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(36.dp),
+                                    color = AppleTextPrimary,
+                                    strokeWidth = 3.dp
+                                )
+                            }
+                        }
 
-                // 3. Top-End Night Mode Badge (if active)
-                if (state.isNightMode) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(12.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.Black.copy(alpha = 0.65f))
-                            .specularRim(cornerRadius = 12.dp, isCircular = false)
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.Bedtime,
-                                contentDescription = null,
-                                tint = Color(0xFF0A84FF),
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "الوضع الليلي",
-                                color = AppleTextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium
-                            )
+                        // Top-End Night Mode Badge (if active)
+                        if (state.isNightMode) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(10.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.Black.copy(alpha = 0.65f))
+                                    .specularRim(cornerRadius = 12.dp, isCircular = false)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.Bedtime,
+                                        contentDescription = null,
+                                        tint = Color(0xFF0A84FF),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "الوضع الليلي",
+                                        color = AppleTextPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
                         }
                     }
-                }
 
-                // 4. Compact Apple Scrim Gradient with Title and Reciter (Subtle Vignette)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.35f),
-                                    Color.Black.copy(alpha = 0.78f)
-                                )
-                            )
-                        )
-                        .padding(horizontal = 14.dp)
-                        .padding(top = 8.dp, bottom = 10.dp)
-                ) {
+                    // 2. Clean Compact Metadata Strip (Separate from cover art so no hazy fog covers it)
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(AppleTertiaryBackground)
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        // Title
                         Text(
                             text = track?.title ?: stringResource(R.string.no_track_selected),
                             color = AppleTextPrimary,

@@ -172,7 +172,7 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     }
                 },
                 onToggleFavorite = { path ->
-                    val track = _uiState.value.tracks.find { it.filePath == path }
+                    val track = _uiState.value.tracks.find { it.filePath == path || it.id == path }
                     if (track != null) {
                         toggleFavorite(track)
                     }
@@ -188,6 +188,7 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 cacheDir = getApplication<Application>().cacheDir,
                 onPlayCustomAudio = { savedResult, playNow -> playCastedAudio(savedResult, playNow) },
                 onSyncTime = { epochMs, tz -> syncTimeFromPhone(epochMs, tz) },
+                onSeekMs = { posMs -> seekToMs(posMs) },
                 getCurrentState = { _uiState.value }
             ).apply {
                 start()
@@ -494,6 +495,13 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
             player.seekTo(targetMs)
             updateCurrentProgressManually()
         }
+    }
+
+    fun seekToMs(positionMs: Long) {
+        val total = player.duration.takeIf { it > 0 } ?: _uiState.value.durationMs
+        val clamped = if (total > 0) positionMs.coerceIn(0L, total) else positionMs.coerceAtLeast(0L)
+        player.seekTo(clamped)
+        updateCurrentProgressManually()
     }
 
     fun cycleRepeatMode() {
