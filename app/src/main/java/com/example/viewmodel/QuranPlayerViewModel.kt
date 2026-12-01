@@ -13,11 +13,15 @@ import com.example.data.QuranScanner
 import com.example.data.ReciterCategorizer
 import com.example.data.ReciterCategory
 import com.example.data.RepeatMode
+import com.example.data.SavedAudioResult
 import com.example.player.AudioServiceBridge
 import com.example.player.LocalHttpServer
 import com.example.player.QuranAudioPlayer
 import com.example.player.QuranAudioService
+import com.example.time.AccurateTimeManager
+import com.example.time.AccurateTimeState
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class ViewMode {
     ALL,
@@ -69,7 +74,11 @@ data class QuranPlayerUiState(
 
     // Local HTTP Server
     val localServerIp: String? = null,
-    val isQrDialogVisible: Boolean = false
+    val isQrDialogVisible: Boolean = false,
+    val isTimeDialogVisible: Boolean = false,
+
+    // Transient non-error banner (e.g. file saved to Download/Quran TV)
+    val noticeMessage: String? = null
 )
 
 class QuranPlayerViewModel(application: Application) : AndroidViewModel(application) {
@@ -88,6 +97,8 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private val prefsManager = PreferencesManager(application.applicationContext)
     private val audioManager = application.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val accurateTimeManager = AccurateTimeManager(application.applicationContext, prefsManager)
+    val timeState: StateFlow<AccurateTimeState> = accurateTimeManager.timeState
 
     private val _uiState = MutableStateFlow(
         QuranPlayerUiState(
@@ -101,6 +112,8 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var timeSyncJob: Job? = null
+    private var noticeJob: Job? = null
     private var onSleepFinishedCallback: (() -> Unit)? = null
     private var localServer: LocalHttpServer? = null
 
@@ -136,6 +149,9 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         // Initialize and start the local companion server
         startLocalServer()
+
+        // Start independent monotonic clock synchronization (NTP + Region + periodic refresh)
+        startPeriodicTimeSync()
     }
 
     private fun startLocalServer() {
@@ -168,8 +184,10 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 onSetVolume = { vol -> setVolumePercent(vol) },
                 onAdjustVolume = { delta -> adjustVolumeDelta(delta) },
                 onToggleMute = { toggleMute() },
+                appContext = getApplication<Application>().applicationContext,
                 cacheDir = getApplication<Application>().cacheDir,
-                onPlayCustomAudio = { file, name -> playCastedAudio(file, name) },
+                onPlayCustomAudio = { savedResult, playNow -> playCastedAudio(savedResult, playNow) },
+                onSyncTime = { epochMs, tz -> syncTimeFromPhone(epochMs, tz) },
                 getCurrentState = { _uiState.value }
             ).apply {
                 start()
@@ -497,6 +515,20 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update { it.copy(errorMessage = null) }
     }
 
+    fun clearNoticeMessage() {
+        noticeJob?.cancel()
+        _uiState.update { it.copy(noticeMessage = null) }
+    }
+
+    private fun showTransientNotice(message: String, durationMs: Long = 4500L) {
+        noticeJob?.cancel()
+        _uiState.update { it.copy(noticeMessage = message) }
+        noticeJob = viewModelScope.launch {
+            delay(durationMs)
+            _uiState.update { it.copy(noticeMessage = null) }
+        }
+    }
+
     private fun handleTrackCompleted() {
         val state = _uiState.value
         when (state.repeatMode) {
@@ -592,47 +624,125 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun playCastedAudio(file: File, originalName: String) {
+    fun playCastedAudio(savedResult: SavedAudioResult, playNow: Boolean = true) {
         viewModelScope.launch {
             try {
-                var durationMs = 0L
-                try {
+                val appCtx = getApplication<Application>().applicationContext
+                val durationMs = withContext(Dispatchers.IO) {
+                    var extracted = 0L
                     val retriever = MediaMetadataRetriever()
-                    retriever.setDataSource(file.absolutePath)
-                    val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                    durationMs = durStr?.toLongOrNull() ?: 0L
-                    retriever.release()
-                } catch (e: Exception) {
-                    Log.w("QuranPlayerViewModel", "Could not extract metadata: ${e.message}")
+                    try {
+                        var configured = false
+                        if (savedResult.filePath.isNotBlank() && File(savedResult.filePath).canRead()) {
+                            try {
+                                retriever.setDataSource(savedResult.filePath)
+                                configured = true
+                            } catch (_: Exception) {
+                            }
+                        }
+                        if (!configured && savedResult.uri != null) {
+                            retriever.setDataSource(appCtx, savedResult.uri)
+                            configured = true
+                        }
+                        if (configured) {
+                            val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                            extracted = durStr?.toLongOrNull() ?: 0L
+                        }
+                    } catch (e: Exception) {
+                        Log.w("QuranPlayerViewModel", "Could not extract metadata: ${e.message}")
+                    } finally {
+                        try {
+                            retriever.release()
+                        } catch (_: Exception) {
+                        }
+                    }
+                    extracted
                 }
 
-                // Clean title: remove file extension (.mp3, .m4a, etc.)
-                val cleanTitle = originalName.substringBeforeLast(".")
-                    .replace("_", " ")
-                    .replace("-", " ")
+                val displayFileName = savedResult.displayFileName
+                val cleanTitle = displayFileName.substringBeforeLast('.', displayFileName)
                     .trim()
                     .ifBlank { "تلاوة صوتية" }
 
+                val ext = displayFileName.substringAfterLast('.', "").uppercase()
+                val formattedSize = AudioTrack.formatSizeBytes(savedResult.sizeBytes)
+
+                val reciterName = if (savedResult.savedPermanently) {
+                    ReciterCategorizer.extractReciterName(displayFileName)
+                } else {
+                    "الهاتف"
+                }
+
+                val subtitle = if (savedResult.savedPermanently) {
+                    buildList {
+                        if (reciterName.isNotBlank() && reciterName != "أخرى") add(reciterName)
+                        add("محفوظ في ${savedResult.folderLabel}")
+                        if (ext.isNotBlank()) add(ext)
+                        if (formattedSize.isNotBlank()) add(formattedSize)
+                    }.joinToString(" • ")
+                } else {
+                    buildList {
+                        add("بث مؤقت من الهاتف")
+                        if (ext.isNotBlank()) add(ext)
+                        if (formattedSize.isNotBlank()) add(formattedSize)
+                    }.joinToString(" • ")
+                }
+
+                val trackId = if (savedResult.savedPermanently) {
+                    "file_${savedResult.filePath.hashCode()}"
+                } else {
+                    "cast_${System.currentTimeMillis()}"
+                }
+
                 val castedTrack = AudioTrack(
-                    id = "cast_${System.currentTimeMillis()}",
+                    id = trackId,
                     title = cleanTitle,
                     surahNameArabic = cleanTitle,
-                    reciterOrSubtitle = "بث مباشر من الهاتف 📱",
-                    fileName = originalName,
-                    filePath = file.absolutePath,
-                    uri = null,
+                    reciterOrSubtitle = subtitle,
+                    fileName = displayFileName,
+                    filePath = savedResult.filePath,
+                    uri = savedResult.uri,
                     durationMs = durationMs,
-                    sizeBytes = file.length(),
+                    sizeBytes = savedResult.sizeBytes,
                     isSample = false,
-                    reciterName = "الهاتف"
+                    reciterName = reciterName
                 )
 
                 _uiState.update { state ->
-                    val updatedTracks = listOf(castedTrack) + state.tracks.filter { it.filePath != file.absolutePath }
-                    state.copy(tracks = updatedTracks)
+                    val filtered = state.tracks.filter {
+                        it.filePath != savedResult.filePath &&
+                            (!savedResult.savedPermanently || !it.fileName.equals(displayFileName, ignoreCase = true))
+                    }
+                    val updatedTracks = listOf(castedTrack) + filtered
+                    val updatedCategories = ReciterCategorizer.categorize(updatedTracks)
+                    val validCatId = if (updatedCategories.any { it.id == state.selectedCategoryId }) {
+                        state.selectedCategoryId
+                    } else {
+                        ReciterCategorizer.ALL_CATEGORY_ID
+                    }
+                    val updatedCurrentIndex = state.currentTrack?.let { curr ->
+                        updatedTracks.indexOfFirst { it.id == curr.id }
+                    } ?: state.currentTrackIndex
+
+                    state.copy(
+                        tracks = updatedTracks,
+                        categories = updatedCategories,
+                        selectedCategoryId = validCatId,
+                        currentTrackIndex = updatedCurrentIndex
+                    )
                 }
 
-                selectAndPlayTrack(castedTrack)
+                if (playNow) {
+                    selectAndPlayTrack(castedTrack)
+                }
+
+                if (!savedResult.warningMessage.isNullOrBlank()) {
+                    _uiState.update { it.copy(errorMessage = savedResult.warningMessage) }
+                } else if (savedResult.savedPermanently) {
+                    showTransientNotice("تم حفظ «$displayFileName» في ${savedResult.folderLabel}")
+                } else {
+                    showTransientNotice("تم استلام «$displayFileName» للتشغيل المؤقت", durationMs = 3200L)
+                }
             } catch (e: Exception) {
                 Log.e("QuranPlayerViewModel", "Failed to play casted audio", e)
                 _uiState.update { it.copy(errorMessage = "تعذر تشغيل التلاوة المرسلة من الهاتف: ${e.message}") }
@@ -650,8 +760,44 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    // =========================================================================
+    // INDEPENDENT CLOCK & REGION SYNCHRONIZATION
+    // =========================================================================
+    private fun startPeriodicTimeSync() {
+        timeSyncJob?.cancel()
+        timeSyncJob = viewModelScope.launch {
+            while (isActive) {
+                accurateTimeManager.syncNow(detectRegion = true)
+                delay(30 * 60 * 1000L) // Re-sync every 30 minutes
+            }
+        }
+    }
+
+    fun syncTimeNow() {
+        viewModelScope.launch {
+            accurateTimeManager.syncNow(detectRegion = true)
+        }
+    }
+
+    fun syncTimeFromPhone(epochMs: Long, timeZoneId: String?) {
+        accurateTimeManager.syncFromCompanionPhone(epochMs, timeZoneId)
+    }
+
+    fun setTimeZone(zoneId: String) {
+        accurateTimeManager.setTimeZone(zoneId)
+    }
+
+    fun setManualClockTime(hour24: Int, minute: Int) {
+        accurateTimeManager.setManualTime(hour24, minute)
+    }
+
+    fun toggleTimeDialog(visible: Boolean) {
+        _uiState.update { it.copy(isTimeDialogVisible = visible) }
+    }
+
     fun releasePlayer() {
         stopProgressTracker()
+        timeSyncJob?.cancel()
         localServer?.stop()
         QuranAudioService.stopService(getApplication())
         player.release()

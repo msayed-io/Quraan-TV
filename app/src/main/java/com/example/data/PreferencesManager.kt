@@ -60,6 +60,11 @@ class PreferencesManager(context: Context) {
         private const val KEY_BOOKMARK_FILE = "key_bookmark_file"
         private const val KEY_BOOKMARK_POS = "key_bookmark_pos"
         private const val KEY_NIGHT_MODE = "key_night_mode"
+        private const val KEY_TIME_ZONE_ID = "key_time_zone_id"
+        private const val KEY_ANCHOR_UTC_MS = "key_anchor_utc_ms"
+        private const val KEY_ANCHOR_ELAPSED_MS = "key_anchor_elapsed_ms"
+        private const val KEY_ANCHOR_BOOT_COUNT = "key_anchor_boot_count"
+        private const val KEY_SYNC_SOURCE = "key_sync_source"
     }
 
     // =========================================================================
@@ -72,4 +77,46 @@ class PreferencesManager(context: Context) {
     fun setNightMode(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_NIGHT_MODE, enabled).apply()
     }
+
+    // =========================================================================
+    // 4. INDEPENDENT ACCURATE CLOCK & REGION TIMEZONE PERSISTENCE
+    // =========================================================================
+    fun getSavedTimeZoneId(): String? {
+        return prefs.getString(KEY_TIME_ZONE_ID, null)
+    }
+
+    fun saveTimeZoneId(zoneId: String) {
+        prefs.edit().putString(KEY_TIME_ZONE_ID, zoneId).apply()
+    }
+
+    fun saveTimeAnchor(
+        utcMs: Long,
+        elapsedMs: Long,
+        bootCount: Int,
+        sourceName: String
+    ) {
+        prefs.edit()
+            .putLong(KEY_ANCHOR_UTC_MS, utcMs)
+            .putLong(KEY_ANCHOR_ELAPSED_MS, elapsedMs)
+            .putInt(KEY_ANCHOR_BOOT_COUNT, bootCount)
+            .putString(KEY_SYNC_SOURCE, sourceName)
+            .apply()
+    }
+
+    fun getSavedTimeAnchor(): SavedTimeAnchor? {
+        if (!prefs.contains(KEY_ANCHOR_UTC_MS)) return null
+        val utcMs = prefs.getLong(KEY_ANCHOR_UTC_MS, 0L)
+        val elapsedMs = prefs.getLong(KEY_ANCHOR_ELAPSED_MS, -1L)
+        val bootCount = prefs.getInt(KEY_ANCHOR_BOOT_COUNT, -1)
+        val sourceName = prefs.getString(KEY_SYNC_SOURCE, null) ?: return null
+        if (utcMs <= 0L || elapsedMs < 0L) return null
+        return SavedTimeAnchor(utcMs, elapsedMs, bootCount, sourceName)
+    }
 }
+
+data class SavedTimeAnchor(
+    val utcMs: Long,
+    val elapsedMs: Long,
+    val bootCount: Int,
+    val sourceName: String
+)

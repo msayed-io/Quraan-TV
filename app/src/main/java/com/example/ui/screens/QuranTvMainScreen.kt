@@ -100,7 +100,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import com.example.data.ReciterCategorizer
 import com.example.ui.components.AmbientScreensaver
+import com.example.ui.components.ProgressiveBlurEdge
+import com.example.ui.components.ProgressiveTopBlur
+import com.example.ui.components.TimeSettingsDialog
+import com.example.ui.components.specularRim
 import com.example.viewmodel.ViewMode
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
@@ -111,6 +119,7 @@ fun QuranTvMainScreen(
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsState()
+    val timeState by viewModel.timeState.collectAsState()
     val playPauseFocusRequester = remember { FocusRequester() }
     val searchFocusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
@@ -118,39 +127,51 @@ fun QuranTvMainScreen(
     var lastInteractionTime by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var isSplashVisible by remember { mutableStateOf(true) }
 
-    // Permission launcher for Storage
+    // Permission launcher for Storage (includes WRITE_EXTERNAL_STORAGE on Android 9 TV for Download/Quran TV saving)
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
-        val granted = permissions.values.any { it }
+        val readPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        val granted = permissions[readPerm] == true ||
+            ContextCompat.checkSelfPermission(context, readPerm) == PackageManager.PERMISSION_GRANTED
         viewModel.onPermissionResult(granted)
     }
 
     LaunchedEffect(Unit) {
-        val permissionToCheck = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val readPermissionToCheck = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.READ_MEDIA_AUDIO
         } else {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
 
-        val isGranted = ContextCompat.checkSelfPermission(
+        val requiredPermissions = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(Manifest.permission.READ_MEDIA_AUDIO)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+
+        val isReadGranted = ContextCompat.checkSelfPermission(
             context,
-            permissionToCheck
+            readPermissionToCheck
         ) == PackageManager.PERMISSION_GRANTED
 
-        viewModel.onPermissionResult(isGranted)
+        val allGranted = requiredPermissions.all {
+            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+        }
+
+        viewModel.onPermissionResult(isReadGranted)
 
         // Show welcome screen cleanly first for 2.5 seconds without system dialogs interrupting
         delay(2500L)
         isSplashVisible = false
 
         // Request storage permission AFTER the splash screen fades out if not already granted
-        if (!isGranted) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                permissionLauncher.launch(arrayOf(Manifest.permission.READ_MEDIA_AUDIO))
-            } else {
-                permissionLauncher.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
-            }
+        if (!allGranted) {
+            permissionLauncher.launch(requiredPermissions)
         }
     }
 
@@ -220,12 +241,25 @@ fun QuranTvMainScreen(
                     // =========================================================================
                     // 1. RIGHT SIDE: Floating Apple Capsules, Header & Tracklist
                     // =========================================================================
+                    val contentLayer = rememberGraphicsLayer()
+
                     Box(
                         modifier = Modifier
                             .weight(1.15f)
                             .fillMaxHeight()
                     ) {
-                        // Tracklist body
+                        // Tracklist body (recorded cleanly for ProgressiveTopBlur at zIndex=0)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(0f)
+                                .drawWithContent {
+                                    contentLayer.record {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                    drawLayer(contentLayer)
+                                }
+                        ) {
                         if (uiState.isLoadingFiles) {
                             Box(
                                 modifier = Modifier.fillMaxSize(),
@@ -319,47 +353,36 @@ fun QuranTvMainScreen(
                                 }
                             }
                         }
+                        } // End Tracklist body recorded container
 
-                        // Top Gradient Blur
-                        Box(
+                        // Progressive Top Blur (zIndex 18: under top capsules zIndex=20, above tracklist zIndex=0)
+                        ProgressiveTopBlur(
+                            sourceLayer = contentLayer,
+                            height = if (showCategoryTabs) 134.dp else 92.dp,
+                            backgroundColor = AppleBaseBackground,
+                            edge = ProgressiveBlurEdge.TOP,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(if (showCategoryTabs) 116.dp else 74.dp)
                                 .align(Alignment.TopCenter)
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            AppleBaseBackground,
-                                            AppleBaseBackground.copy(alpha = 0.90f),
-                                            AppleBaseBackground.copy(alpha = 0.40f),
-                                            Color.Transparent
-                                        )
-                                    )
-                                )
+                                .zIndex(18f)
                         )
 
-                        // Bottom Gradient Vignette
-                        Box(
+                        // Progressive Bottom Blur (smaller 54.dp height with identical 6dp/22dp passes & density)
+                        ProgressiveTopBlur(
+                            sourceLayer = contentLayer,
+                            height = 54.dp,
+                            backgroundColor = AppleBaseBackground,
+                            edge = ProgressiveBlurEdge.BOTTOM,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(32.dp)
                                 .align(Alignment.BottomCenter)
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color.Transparent,
-                                            AppleBaseBackground.copy(alpha = 0.65f),
-                                            AppleBaseBackground
-                                        )
-                                    )
-                                )
+                                .zIndex(18f)
                         )
 
-                        // Floating Header System
+                        // Floating Header System (zIndex 20: strictly above ProgressiveTopBlur)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .align(Alignment.TopCenter)
+                                .zIndex(20f)
                                 .padding(horizontal = 4.dp, vertical = 4.dp)
                         ) {
                             Column(
@@ -378,7 +401,7 @@ fun QuranTvMainScreen(
                                             .height(48.dp)
                                             .clip(RoundedCornerShape(24.dp))
                                             .background(AppleTertiaryBackground)
-                                            .border(BorderStroke(1.5.dp, Color.White), RoundedCornerShape(24.dp))
+                                            .specularRim(cornerRadius = 24.dp, isCircular = false)
                                             .padding(horizontal = 14.dp),
                                         contentAlignment = Alignment.CenterStart
                                     ) {
@@ -460,7 +483,7 @@ fun QuranTvMainScreen(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(24.dp))
                                                 .background(AppleTertiaryBackground)
-                                                .border(BorderStroke(1.dp, AppleSubtleBorder), RoundedCornerShape(24.dp))
+                                                .specularRim(cornerRadius = 24.dp, isCircular = false)
                                                 .padding(horizontal = 16.dp, vertical = 8.dp)
                                         ) {
                                             Text(
@@ -477,14 +500,14 @@ fun QuranTvMainScreen(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(24.dp))
                                                     .background(AppleTertiaryBackground)
-                                                    .border(BorderStroke(1.dp, AppleSubtleBorder), RoundedCornerShape(24.dp))
+                                                    .specularRim(cornerRadius = 24.dp, isCircular = false)
                                                     .padding(horizontal = 6.dp, vertical = 4.dp)
                                             ) {
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
-                                                    // 1. Search Icon Button (Swapped to first position)
+                                                    // 1. Search Icon Button (inside parent rimmed capsule, no inner rim)
                                                     FocusableCapsuleButton(
                                                         onClick = { viewModel.toggleSearchActive(true) },
                                                         icon = Icons.Default.Search,
@@ -492,10 +515,11 @@ fun QuranTvMainScreen(
                                                         buttonSize = 32.dp,
                                                         iconSize = 18.dp,
                                                         shape = CircleShape,
+                                                        enableSpecularRim = false,
                                                         testTag = "btn_header_search"
                                                     )
 
-                                                    // 2. Favorites Heart Icon Button (Swapped to second position)
+                                                    // 2. Favorites Heart Icon Button (inside parent rimmed capsule, no inner rim)
                                                     FocusableCapsuleButton(
                                                         onClick = { viewModel.setViewMode(ViewMode.FAVORITES) },
                                                         icon = if (uiState.favorites.isNotEmpty()) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
@@ -503,6 +527,7 @@ fun QuranTvMainScreen(
                                                         buttonSize = 32.dp,
                                                         iconSize = 18.dp,
                                                         shape = CircleShape,
+                                                        enableSpecularRim = false,
                                                         testTag = "btn_header_fav"
                                                     )
                                                 }
@@ -561,6 +586,8 @@ fun QuranTvMainScreen(
                         onRefreshFiles = { viewModel.loadAudioFiles() },
                         onToggleNightMode = { viewModel.toggleNightMode() },
                         onShowQrDialog = { viewModel.toggleQrDialog(true) },
+                        onShowTimeDialog = { viewModel.toggleTimeDialog(true) },
+                        onShowScreensaver = { viewModel.setScreensaverActive(true) },
                         onSetSleepTimer = { mins ->
                             viewModel.setSleepTimer(mins) {
                                 (context as? Activity)?.finish()
@@ -608,16 +635,60 @@ fun QuranTvMainScreen(
                             }
                             FocusableCapsuleButton(
                                 onClick = {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        permissionLauncher.launch(arrayOf(Manifest.permission.READ_MEDIA_AUDIO))
-                                    } else {
-                                        permissionLauncher.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
+                                    val perms = when {
+                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(Manifest.permission.READ_MEDIA_AUDIO)
+                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                                        else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
                                     }
+                                    permissionLauncher.launch(perms)
                                 },
                                 label = stringResource(R.string.grant_permission),
                                 isPrimary = true,
                                 testTag = "btn_grant_permission"
                             )
+                        }
+                    }
+                }
+
+                // Non-blocking Notice Banner (Saved to Download/Quran TV / Cast Received)
+                AnimatedVisibility(
+                    visible = uiState.noticeMessage != null,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF30D158).copy(alpha = 0.14f))
+                            .border(BorderStroke(1.dp, Color(0xFF30D158).copy(alpha = 0.45f)), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = uiState.noticeMessage ?: "",
+                                color = AppleTextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                                style = androidx.compose.ui.text.TextStyle(textDirection = TextDirection.ContentOrRtl)
+                            )
+                            IconButton(
+                                onClick = { viewModel.clearNoticeMessage() },
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "إغلاق التنبيه",
+                                    tint = AppleTextSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -794,6 +865,21 @@ fun QuranTvMainScreen(
                 }
             }
 
+            // Independent Time & Region Settings Dialog
+            AnimatedVisibility(
+                visible = uiState.isTimeDialogVisible,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                TimeSettingsDialog(
+                    timeState = timeState,
+                    onSyncNow = { viewModel.syncTimeNow() },
+                    onSelectTimeZone = { zoneId -> viewModel.setTimeZone(zoneId) },
+                    onSetManualTime = { h, m -> viewModel.setManualClockTime(h, m) },
+                    onDismiss = { viewModel.toggleTimeDialog(false) }
+                )
+            }
+
             // Full Overlay Ambient Screensaver
             AnimatedVisibility(
                 visible = uiState.isScreensaverActive,
@@ -801,6 +887,7 @@ fun QuranTvMainScreen(
                 exit = fadeOut()
             ) {
                 AmbientScreensaver(
+                    timeState = timeState,
                     trackTitle = uiState.currentTrack?.title ?: "",
                     progress = uiState.progress,
                     onDismiss = { viewModel.setScreensaverActive(false) }

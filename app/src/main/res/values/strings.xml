@@ -4,7 +4,7 @@
     <string name="download_folder">مجلد Download</string>
     <string name="no_audio_files">برجاء نقل ملفات القرآن الصوتية إلى مجلد Download بالشاشة</string>
     <string name="scan_storage">إعادة فحص المجلد</string>
-    <string name="storage_permission_required">برجاء منح إذن الوصول إلى الذاكرة لقراءة ملفات القرآن من مجلد Download</string>
+    <string name="storage_permission_required">برجاء منح إذن الوصول إلى الذاكرة لقراءة وحفظ ملفات القرآن في مجلد Download</string>
     <string name="grant_permission">منح الإذن</string>
     <string name="now_playing">يتلو الآن</string>
     <string name="no_track_selected">اختر تلاوة من القائمة</string>

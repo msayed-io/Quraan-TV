@@ -7,9 +7,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -79,6 +77,7 @@ fun FocusableCapsuleButton(
     isPrimary: Boolean = false,
     isActiveToggle: Boolean = false,
     isDiskStyle: Boolean = false,
+    enableSpecularRim: Boolean = true,
     focusRequester: FocusRequester? = null,
     testTag: String = "capsule_button"
 ) {
@@ -128,20 +127,15 @@ fun FocusableCapsuleButton(
         else -> AppleTextSecondary
     }
 
-    // 3. Specular Hairline & Glowing White Focus Ring (TV Optimizations)
-    val border = when {
-        isFocused -> BorderStroke(2.5.dp, Color.White)
-        isPrimary -> BorderStroke(1.5.dp, Color.White)
-        isDiskStyle -> BorderStroke(1.dp, AppleSubtleBorder)
-        isActiveToggle -> BorderStroke(1.2.dp, Color.White)
-        else -> BorderStroke(0.8.dp, Color.Transparent)
-    }
-
     val shadowElevation = when {
         isFocused -> 8.dp
         isPrimary -> 4.dp
         else -> 0.dp
     }
+
+    val isCircleButton = shape == CircleShape
+    val rimCornerRadius = if (isCircleButton) 9999.dp else 17.dp
+    val isNestedSelection = isPrimary && label != null
 
     var mod = modifier
         .testTag(testTag)
@@ -161,7 +155,17 @@ fun FocusableCapsuleButton(
         )
         .clip(shape)
         .background(backgroundColor)
-        .border(border, shape)
+        .then(
+            if (enableSpecularRim) {
+                Modifier.specularRim(
+                    cornerRadius = rimCornerRadius,
+                    isCircular = isCircleButton,
+                    isNested = isNestedSelection
+                )
+            } else {
+                Modifier
+            }
+        )
         .focusable(interactionSource = interactionSource)
         .onKeyEvent { keyEvent ->
             if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {

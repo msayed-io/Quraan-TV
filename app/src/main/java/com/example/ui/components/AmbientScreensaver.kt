@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -11,9 +12,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
@@ -21,7 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,6 +40,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.time.AccurateTimeManager
+import com.example.time.AccurateTimeState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import java.text.SimpleDateFormat
@@ -45,13 +50,13 @@ import java.util.Locale
 
 /**
  * Radical Apple-Style Ambient OLED Screensaver.
- * Displays an extra-large, ultra-bold platinum digital clock at screen center.
- * Features a smoothly blinking colon and 100% English numerals in 12-hour format.
- * Lightweight & optimized for 1GB RAM Android 9 TV.
+ * Uses AccurateTimeState anchored to SystemClock.elapsedRealtime() so the clock
+ * is 100% immune to Android TV system clock jumps, resets, or wrong default timezones.
  * Dismisses instantly on any D-Pad button press.
  */
 @Composable
 fun AmbientScreensaver(
+    timeState: AccurateTimeState,
     trackTitle: String = "",
     progress: Float = 0f,
     onDismiss: () -> Unit,
@@ -63,23 +68,40 @@ fun AmbientScreensaver(
         focusRequester.requestFocus()
     }
 
-    // Time state tracking (updated every second)
-    var currentTime by remember { mutableStateOf(Date()) }
+    // Monotonic elapsedRealtime ticker (completely independent of TV's System.currentTimeMillis)
+    var elapsedNowMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
 
     LaunchedEffect(Unit) {
         while (isActive) {
-            currentTime = Date()
-            delay(1000L)
+            elapsedNowMs = SystemClock.elapsedRealtime()
+            delay(500L)
         }
     }
 
-    val hoursFormat = remember { SimpleDateFormat("h", Locale.ENGLISH) }
-    val minutesFormat = remember { SimpleDateFormat("mm", Locale.ENGLISH) }
-    val amPmFormat = remember { SimpleDateFormat("a", Locale.ENGLISH) }
+    val trueUtcMillis = timeState.currentTrueUtcMillis(elapsedNowMs)
+    val currentDate = Date(trueUtcMillis)
+    val resolvedTz = remember(timeState.timeZoneId) { timeState.resolvedTimeZone() }
 
-    val hoursText = hoursFormat.format(currentTime)
-    val minutesText = minutesFormat.format(currentTime)
-    val amPmText = amPmFormat.format(currentTime)
+    val hoursFormat = remember(resolvedTz) {
+        SimpleDateFormat("h", Locale.ENGLISH).apply { timeZone = resolvedTz }
+    }
+    val minutesFormat = remember(resolvedTz) {
+        SimpleDateFormat("mm", Locale.ENGLISH).apply { timeZone = resolvedTz }
+    }
+    val amPmFormat = remember(resolvedTz) {
+        SimpleDateFormat("a", Locale.ENGLISH).apply { timeZone = resolvedTz }
+    }
+    val dateFormat = remember(resolvedTz) {
+        SimpleDateFormat("EEEE • d MMMM", Locale("ar")).apply { timeZone = resolvedTz }
+    }
+
+    val hoursText = hoursFormat.format(currentDate)
+    val minutesText = minutesFormat.format(currentDate)
+    val amPmText = amPmFormat.format(currentDate)
+    val dateText = dateFormat.format(currentDate)
+    val regionName = remember(timeState.timeZoneId) {
+        AccurateTimeManager.getRegionDisplayName(timeState.timeZoneId)
+    }
 
     // Smooth infinite blinking transition for the clock colon
     val infiniteTransition = rememberInfiniteTransition(label = "colon_blink_transition")
@@ -112,54 +134,70 @@ fun AmbientScreensaver(
                 },
             contentAlignment = Alignment.Center
         ) {
-            // Center-aligned Apple Watch / iOS Lockscreen Digital Clock
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier.padding(16.dp)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
-                // Hours
-                Text(
-                    text = hoursText,
-                    color = platinumWhite,
-                    fontSize = 110.sp,
-                    fontFamily = FontFamily.SansSerif,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = (-2).sp
-                )
+                // Center-aligned Apple Watch / iOS Lockscreen Digital Clock
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                ) {
+                    // Hours
+                    Text(
+                        text = hoursText,
+                        color = platinumWhite,
+                        fontSize = 110.sp,
+                        fontFamily = FontFamily.SansSerif,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = (-2).sp
+                    )
 
-                // Smoothly blinking colon :
-                Text(
-                    text = ":",
-                    color = platinumWhite,
-                    fontSize = 105.sp,
-                    fontFamily = FontFamily.SansSerif,
-                    fontWeight = FontWeight.Black,
-                    modifier = Modifier.alpha(colonAlpha)
-                )
+                    // Smoothly blinking colon :
+                    Text(
+                        text = ":",
+                        color = platinumWhite,
+                        fontSize = 105.sp,
+                        fontFamily = FontFamily.SansSerif,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.alpha(colonAlpha)
+                    )
 
-                // Minutes
-                Text(
-                    text = minutesText,
-                    color = platinumWhite,
-                    fontSize = 110.sp,
-                    fontFamily = FontFamily.SansSerif,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = (-2).sp
-                )
+                    // Minutes
+                    Text(
+                        text = minutesText,
+                        color = platinumWhite,
+                        fontSize = 110.sp,
+                        fontFamily = FontFamily.SansSerif,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = (-2).sp
+                    )
 
-                Spacer(modifier = Modifier.width(16.dp))
+                    Spacer(modifier = Modifier.width(16.dp))
 
-                // AM / PM indicator
-                Text(
-                    text = amPmText,
-                    color = platinumWhite.copy(alpha = 0.65f),
-                    fontSize = 32.sp,
-                    fontFamily = FontFamily.SansSerif,
-                    fontWeight = FontWeight.Bold
-                )
+                    // AM / PM indicator
+                    Text(
+                        text = amPmText,
+                        color = platinumWhite.copy(alpha = 0.65f),
+                        fontSize = 32.sp,
+                        fontFamily = FontFamily.SansSerif,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Subtle OLED-safe Region & Sync Status Subtitle
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                    Text(
+                        text = "$dateText  •  $regionName  •  ${timeState.syncSource.displayLabelArabic}",
+                        color = platinumWhite.copy(alpha = 0.42f),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
     }
 }
-

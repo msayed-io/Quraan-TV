@@ -23,10 +23,13 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: QuranPlayerViewModel by viewModels()
 
-    private val requestPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        viewModel.onPermissionResult(isGranted)
+    private val requestPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val readPerm = readStoragePermission()
+        val isReadGranted = permissions[readPerm] == true ||
+            ContextCompat.checkSelfPermission(this, readPerm) == PackageManager.PERMISSION_GRANTED
+        viewModel.onPermissionResult(isReadGranted)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,30 +54,45 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun checkAndRequestStoragePermission() {
-        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    private fun readStoragePermission(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.READ_MEDIA_AUDIO
         } else {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
 
-        val isGranted = ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
-        viewModel.onPermissionResult(isGranted)
+    private fun requiredStoragePermissions(): Array<String> = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+            arrayOf(Manifest.permission.READ_MEDIA_AUDIO)
+        }
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        else -> {
+            arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            )
+        }
+    }
 
-        if (!isGranted) {
-            requestPermissionLauncher.launch(permission)
+    private fun checkAndRequestStoragePermission() {
+        val required = requiredStoragePermissions()
+        val isReadGranted = ContextCompat.checkSelfPermission(this, readStoragePermission()) == PackageManager.PERMISSION_GRANTED
+        val allGranted = required.all {
+            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+        }
+        viewModel.onPermissionResult(isReadGranted)
+
+        if (!allGranted) {
+            requestPermissionsLauncher.launch(required)
         }
     }
 
     override fun onResume() {
         super.onResume()
         // Re-verify permission state if user altered settings in background
-        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.READ_MEDIA_AUDIO
-        } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
-        }
-        val isGranted = ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+        val isGranted = ContextCompat.checkSelfPermission(this, readStoragePermission()) == PackageManager.PERMISSION_GRANTED
         if (isGranted && !viewModel.uiState.value.hasStoragePermission) {
             viewModel.onPermissionResult(true)
         }

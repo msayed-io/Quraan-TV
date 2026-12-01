@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -79,10 +80,12 @@ import com.example.viewmodel.QuranPlayerUiState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.DropdownMenu
@@ -103,20 +106,28 @@ fun PlayerControlPanel(
     onToggleNightMode: () -> Unit = {},
     onSetSleepTimer: ((Int?) -> Unit)? = null,
     onShowQrDialog: () -> Unit = {},
+    onShowTimeDialog: () -> Unit = {},
+    onShowScreensaver: () -> Unit = {},
     playPauseFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val track = state.currentTrack
     var showSleepTimerOptions by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
 
     // Asynchronous embedded artwork & video thumbnail extraction
-    var artworkBitmap by remember(track?.filePath) { mutableStateOf<Bitmap?>(null) }
+    var artworkBitmap by remember(track?.filePath, track?.uri) { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(track?.filePath) {
-        val path = track?.filePath
-        if (!path.isNullOrBlank()) {
-            artworkBitmap = ArtworkExtractor.getArtwork(path)
+    LaunchedEffect(track?.filePath, track?.uri) {
+        val path = track?.filePath.orEmpty()
+        val uri = track?.uri
+        if (path.isNotBlank() || uri != null) {
+            artworkBitmap = ArtworkExtractor.getArtwork(
+                filePath = path,
+                context = context,
+                uri = uri
+            )
         } else {
             artworkBitmap = null
         }
@@ -155,7 +166,7 @@ fun PlayerControlPanel(
                                 .size(34.dp)
                                 .clip(CircleShape)
                                 .background(AppleTertiaryBackground)
-                                .border(BorderStroke(1.dp, AppleSubtleBorder), CircleShape),
+                                .specularRim(cornerRadius = 9999.dp, isCircular = true),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -297,7 +308,31 @@ fun PlayerControlPanel(
 
                                 AppleMenuDivider()
 
-                                // 3. Refresh Files
+                                // 3. Time & Region Settings (Independent Clock)
+                                AppleDropdownMenuItem(
+                                    label = "ضبط الوقت والمنطقة",
+                                    icon = Icons.Default.AccessTime,
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onShowTimeDialog()
+                                    }
+                                )
+
+                                AppleMenuDivider()
+
+                                // 4. OLED Clock Screensaver
+                                AppleDropdownMenuItem(
+                                    label = "شاشة الساعة الليلية",
+                                    icon = Icons.Default.NightsStay,
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onShowScreensaver()
+                                    }
+                                )
+
+                                AppleMenuDivider()
+
+                                // 5. Refresh Files
                                 AppleDropdownMenuItem(
                                     label = "تحديث الملفات",
                                     icon = Icons.Default.Refresh,
@@ -382,7 +417,7 @@ fun PlayerControlPanel(
                             .padding(12.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color.Black.copy(alpha = 0.65f))
-                            .border(BorderStroke(0.5.dp, Color.White.copy(alpha = 0.15f)), RoundedCornerShape(12.dp))
+                            .specularRim(cornerRadius = 12.dp, isCircular = false)
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {

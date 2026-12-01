@@ -1,7 +1,10 @@
 package com.example.player
 
+import android.content.Context
 import android.util.Log
 import com.example.data.AudioTrack
+import com.example.data.QuranMediaSaver
+import com.example.data.SavedAudioResult
 import com.example.viewmodel.QuranPlayerUiState
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -33,8 +36,10 @@ class LocalHttpServer(
     private val onSetVolume: (Int) -> Unit = {},
     private val onAdjustVolume: (Int) -> Unit = {},
     private val onToggleMute: () -> Unit = {},
+    private val appContext: Context? = null,
     private val cacheDir: File? = null,
-    private val onPlayCustomAudio: (File, String) -> Unit = { _, _ -> },
+    private val onPlayCustomAudio: (SavedAudioResult, Boolean) -> Unit = { _, _ -> },
+    private val onSyncTime: (Long, String?) -> Unit = { _, _ -> },
     private val getCurrentState: () -> QuranPlayerUiState
 ) {
     private var serverSocket: ServerSocket? = null
@@ -127,7 +132,7 @@ class LocalHttpServer(
     private fun handleClientSocket(socket: Socket) {
         try {
             socket.use { s ->
-                s.soTimeout = 60000 // Support streaming file uploads without premature timeout
+                s.soTimeout = 180000 // Support large Quran surah uploads without premature timeout
                 val rawIn = s.getInputStream()
 
                 // Read headers safely byte by byte until \r\n\r\n
@@ -205,9 +210,21 @@ class LocalHttpServer(
                     "/api/cast_audio" -> {
                         val contentLength = headersMap["content-length"]?.toLongOrNull() ?: 0L
                         val queryMap = parseQueryParams(query)
-                        val originalFilename = queryMap["filename"] ?: "audio_${System.currentTimeMillis()}.mp3"
-                        val responseJson = handleAudioUpload(rawIn, contentLength, originalFilename)
+                        val originalFilename = queryMap["filename"] ?: "quran_audio_${System.currentTimeMillis()}.mp3"
+                        val mode = if (queryMap["mode"] == "temp") "temp" else "save"
+                        val playNow = queryMap["playNow"] != "false"
+                        val responseJson = handleAudioUpload(rawIn, contentLength, originalFilename, mode, playNow)
                         val bytes = responseJson.toByteArray(Charsets.UTF_8)
+                        sendResponse(os, 200, "OK", "application/json; charset=utf-8", bytes)
+                    }
+                    "/api/sync_time" -> {
+                        val params = parseQueryParams(query)
+                        val epochMs = params["epochMs"]?.toLongOrNull() ?: 0L
+                        val tz = params["tz"]
+                        if (epochMs > 1_577_836_800_000L) {
+                            onSyncTime(epochMs, tz)
+                        }
+                        val bytes = """{"status":"success","action":"sync_time"}""".toByteArray(Charsets.UTF_8)
                         sendResponse(os, 200, "OK", "application/json; charset=utf-8", bytes)
                     }
                     else -> {
@@ -224,40 +241,30 @@ class LocalHttpServer(
     private fun handleAudioUpload(
         rawIn: InputStream,
         contentLength: Long,
-        originalFilename: String
+        originalFilename: String,
+        mode: String,
+        playNow: Boolean
     ): String {
         return try {
-            val targetDir = if (cacheDir != null) {
-                File(cacheDir, "casted_audios").apply { if (!exists()) mkdirs() }
-            } else {
-                File.createTempFile("casted_", "_dir").parentFile ?: File("/tmp")
-            }
+            val savePermanently = (mode == "save")
+            val result = QuranMediaSaver.saveStream(
+                context = appContext,
+                cacheDir = cacheDir,
+                rawIn = rawIn,
+                contentLength = contentLength,
+                originalFilename = originalFilename,
+                savePermanently = savePermanently
+            )
 
-            val safeName = originalFilename.replace(Regex("[^a-zA-Z0-9._\\- \u0600-\u06FF]"), "_")
-            val destFile = File(targetDir, "${System.currentTimeMillis()}_$safeName")
+            Log.i(
+                TAG,
+                "Received audio file '${result.displayFileName}' (savedPermanently=${result.savedPermanently}, path=${result.filePath}, bytes=${result.sizeBytes})"
+            )
 
-            var bytesReadTotal = 0L
-            val buffer = ByteArray(32 * 1024)
-            destFile.outputStream().buffered().use { fos ->
-                while (contentLength <= 0 || bytesReadTotal < contentLength) {
-                    val toRead = if (contentLength > 0) {
-                        Math.min(buffer.size.toLong(), contentLength - bytesReadTotal).toInt()
-                    } else {
-                        buffer.size
-                    }
-                    val read = rawIn.read(buffer, 0, toRead)
-                    if (read <= 0) break
-                    fos.write(buffer, 0, read)
-                    bytesReadTotal += read
-                }
-                fos.flush()
-            }
+            onPlayCustomAudio(result, playNow)
 
-            Log.i(TAG, "Successfully received casted audio file: ${destFile.absolutePath} ($bytesReadTotal bytes)")
-
-            onPlayCustomAudio(destFile, originalFilename)
-
-            """{"status":"success","action":"cast_audio","filePath":"${escapeJson(destFile.absolutePath)}","sizeBytes":$bytesReadTotal}"""
+            val warningJson = if (result.warningMessage != null) "\"${escapeJson(result.warningMessage)}\"" else "null"
+            """{"status":"success","action":"cast_audio","mode":"${if (result.savedPermanently) "save" else "temp"}","savedFileName":"${escapeJson(result.displayFileName)}","savedFolder":"${escapeJson(result.folderLabel)}","savedPermanently":${result.savedPermanently},"filePath":"${escapeJson(result.filePath)}","sizeBytes":${result.sizeBytes},"warning":$warningJson}"""
         } catch (e: Exception) {
             Log.e(TAG, "Error receiving casted audio", e)
             """{"status":"error","message":"${escapeJson(e.message ?: "Upload failed")}"}"""
@@ -309,6 +316,9 @@ class LocalHttpServer(
             "null"
         }
 
+        val canSave = appContext?.let { QuranMediaSaver.hasWritePermissionForDownloads(it) } ?: false
+        val freeBytes = appContext?.let { QuranMediaSaver.getAvailableDownloadSpaceBytes(it) } ?: -1L
+
         return """
         {
             "isPlaying": ${state.isPlaying},
@@ -324,6 +334,8 @@ class LocalHttpServer(
             "isScreensaverActive": ${state.isScreensaverActive},
             "volumePercent": ${state.volumePercent},
             "isMuted": ${state.isMuted},
+            "canSaveToDownloads": $canSave,
+            "availableSpaceBytes": $freeBytes,
             "currentTrack": $escapedTrack
         }
         """.trimIndent()
@@ -437,7 +449,9 @@ class LocalHttpServer(
             <title>جهاز التحكم عن بعد | تلفاز القرآن</title>
             <style>
                 :root {
+                    --bg: #000000;
                     --bg-canvas: #000000;
+                    --qf-top: max(14px, env(safe-area-inset-top));
                     --card-surface: rgba(28, 28, 30, 0.75);
                     --card-surface-elevated: rgba(44, 44, 46, 0.8);
                     --card-border: rgba(255, 255, 255, 0.08);
@@ -450,6 +464,56 @@ class LocalHttpServer(
                     --apple-red: #FF453A;
                     --glass-bg: rgba(255, 255, 255, 0.06);
                     --glass-pressed: rgba(255, 255, 255, 0.15);
+                    --solid: #1C1C1E;
+                    --tint: #0A84FF;
+                    --on-accent: #FFFFFF;
+                }
+
+                /* Progressive Top & Bottom Blur (literal progressive-top-blur.md CSS) */
+                .progressive-blur {
+                  position: fixed; inset-inline: 0; top: 0;
+                  height: calc(var(--qf-top) + 88px); z-index: 18; pointer-events: none;
+                  --qf-fade: to bottom;
+                  background: linear-gradient(var(--qf-fade), var(--bg), transparent);
+                }
+                .progressive-blur-bottom {
+                  top: auto; bottom: 0; height: calc(56px + env(safe-area-inset-bottom));
+                  --qf-fade: to top;
+                }
+                .progressive-blur i { display: none; position: absolute; inset: 0; }
+                @supports ((backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px))) {
+                  @supports ((mask-image: linear-gradient(black, transparent)) or (-webkit-mask-image: linear-gradient(black, transparent))) {
+                    .progressive-blur { background: none; }
+                    .progressive-blur i {
+                      display: block; --qf-blur: 6px; --qf-from: 25%; --qf-to: 100%;
+                      -webkit-backdrop-filter: blur(var(--qf-blur)) saturate(1.15);
+                      backdrop-filter: blur(var(--qf-blur)) saturate(1.15);
+                      -webkit-mask-image: linear-gradient(var(--qf-fade), black 0%, black var(--qf-from), transparent var(--qf-to));
+                      mask-image: linear-gradient(var(--qf-fade), black 0%, black var(--qf-from), transparent var(--qf-to));
+                    }
+                    .progressive-blur i:nth-child(2) { height: 70%; bottom: auto; --qf-blur: 22px; --qf-from: 0%; --qf-to: 100%; }
+                    .progressive-blur-bottom i:nth-child(2) { top: auto; bottom: 0; }
+                  }
+                }
+                @media (prefers-reduced-transparency: reduce) {
+                  .progressive-blur { background: linear-gradient(var(--qf-fade), var(--bg) 25%, transparent); }
+                  .progressive-blur i { display: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+                }
+
+                /* Physical Specular Rim CSS rules (Section 4.3) */
+                .top-capsule,.btn-disc-primary,.btn-disc-secondary,.btn-toggle,.night-mode-pill,
+                .timer-segment-btn,.cast-mode-btn,.btn-vol-action,.btn-vol-mute,.btn-cast-upload,
+                .volume-badge,.cast-icon-badge { position: relative; }
+                [data-qf-rim] > .qf-specular-rim {
+                  display: block; position: absolute; inset: 0; width: 100%; height: 100%;
+                  border: 0; padding: 0; margin: 0; border-radius: 0;
+                  pointer-events: none; z-index: 3; background: none;
+                  opacity: calc(clamp(0,var(--rim,1),1) * var(--qf-rim-layer,1) * var(--qf-rim-accessibility,1));
+                }
+                [data-qf-rim="nested"] > .qf-specular-rim { --qf-rim-layer: .85; }
+                @media (prefers-reduced-transparency: reduce) {
+                  :root { --qf-rim-accessibility: .5; }
+                  .top-capsule[data-qf-rim] { background: var(--solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
                 }
 
                 * {
@@ -467,7 +531,7 @@ class LocalHttpServer(
                     display: flex;
                     flex-direction: column;
                     align-items: center;
-                    padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+                    padding: var(--qf-top) 16px max(24px, env(safe-area-inset-bottom));
                     overflow-x: hidden;
                 }
 
@@ -481,13 +545,15 @@ class LocalHttpServer(
 
                 /* 1. Dynamic Island / Top Status Capsule */
                 .top-capsule {
+                    position: sticky;
+                    top: var(--qf-top);
+                    z-index: 20;
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
                     background: var(--card-surface);
                     backdrop-filter: blur(24px);
                     -webkit-backdrop-filter: blur(24px);
-                    border: 0.5px solid var(--card-border);
                     border-radius: 20px;
                     padding: 8px 14px;
                     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
@@ -711,7 +777,6 @@ class LocalHttpServer(
                     height: 48px;
                     border-radius: 50%;
                     background: var(--card-surface-elevated);
-                    border: 0.5px solid var(--card-border);
                     color: var(--text-primary);
                 }
 
@@ -746,7 +811,6 @@ class LocalHttpServer(
                     align-items: center;
                     justify-content: space-between;
                     background: var(--glass-bg);
-                    border: 0.5px solid var(--card-border);
                     border-radius: 14px;
                     padding: 10px 14px;
                     cursor: pointer;
@@ -845,7 +909,6 @@ class LocalHttpServer(
                     font-weight: 700;
                     color: var(--text-primary);
                     background: var(--glass-bg);
-                    border: 0.5px solid var(--card-border);
                     padding: 3px 10px;
                     border-radius: 10px;
                     min-width: 46px;
@@ -913,7 +976,6 @@ class LocalHttpServer(
                     padding: 9px 0;
                     border-radius: 12px;
                     background: var(--glass-bg);
-                    border: 0.5px solid var(--card-border);
                     color: var(--text-primary);
                     font-size: 12px;
                     font-weight: 600;
@@ -928,7 +990,6 @@ class LocalHttpServer(
                     padding: 9px 0;
                     border-radius: 12px;
                     background: var(--glass-bg);
-                    border: 0.5px solid var(--card-border);
                     color: var(--text-primary);
                     font-size: 12px;
                     font-weight: 600;
@@ -975,7 +1036,6 @@ class LocalHttpServer(
                     height: 38px;
                     border-radius: 12px;
                     background: rgba(10, 132, 255, 0.18);
-                    border: 0.5px solid rgba(10, 132, 255, 0.35);
                     color: var(--apple-blue);
                     display: flex;
                     align-items: center;
@@ -1069,6 +1129,69 @@ class LocalHttpServer(
                 .cast-prog-status {
                     font-size: 11px;
                     color: var(--text-secondary);
+                }
+
+                .cast-mode-segmented {
+                    display: flex;
+                    background: rgba(0, 0, 0, 0.38);
+                    padding: 3px;
+                    border-radius: 13px;
+                    border: 0.5px solid var(--card-border-subtle);
+                    gap: 3px;
+                }
+
+                .cast-mode-btn {
+                    flex: 1;
+                    padding: 8px 6px;
+                    text-align: center;
+                    font-size: 11.5px;
+                    font-weight: 600;
+                    color: var(--text-secondary);
+                    border-radius: 10px;
+                    border: none;
+                    background: transparent;
+                    cursor: pointer;
+                    transition: all 0.2s ease;
+                }
+
+                .cast-mode-btn.active {
+                    background: var(--card-surface-elevated);
+                    color: var(--text-primary);
+                    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+                }
+
+                .cast-storage-hint {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 8px;
+                    font-size: 10.8px;
+                    color: var(--text-secondary);
+                    padding: 0 2px;
+                }
+
+                .cast-storage-hint.warn {
+                    color: #FF9F0A;
+                }
+
+                .cast-result-pill {
+                    display: none;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 8px;
+                    padding: 9px 12px;
+                    border-radius: 12px;
+                    font-size: 11.5px;
+                    font-weight: 600;
+                    background: rgba(48, 209, 88, 0.14);
+                    border: 0.5px solid rgba(48, 209, 88, 0.35);
+                    color: var(--apple-green);
+                }
+
+                .cast-result-pill.warn {
+                    background: rgba(255, 159, 10, 0.14);
+                    border-color: rgba(255, 159, 10, 0.38);
+                    color: #FF9F0A;
                 }
 
                 /* 6. Playlist & Search Sheet */
@@ -1219,6 +1342,8 @@ class LocalHttpServer(
             </style>
         </head>
         <body>
+            <div class="progressive-blur progressive-blur-top" aria-hidden="true"><i></i><i></i></div>
+            <div class="progressive-blur progressive-blur-bottom" aria-hidden="true"><i></i><i></i></div>
             <div class="app-wrapper">
                 <!-- 1. Top Capsule -->
                 <div class="top-capsule">
@@ -1342,7 +1467,7 @@ class LocalHttpServer(
                     </div>
                 </div>
 
-                <!-- 5. Phone Audio Casting Card -->
+                <!-- 5. Phone Audio Casting & Save to Download/Quran TV Card -->
                 <div class="cast-card">
                     <div class="cast-header">
                         <div class="cast-title-group">
@@ -1350,18 +1475,29 @@ class LocalHttpServer(
                                 <svg class="icon-svg" style="width:20px; height:20px;" viewBox="0 0 24 24"><path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
                             </div>
                             <div class="cast-text-group">
-                                <span class="cast-title">بث تلاوة من هاتفي للتلفاز</span>
-                                <span class="cast-subtitle">اختر أي ملف صوتي لتشغيله فوراً على الشاشة</span>
+                                <span class="cast-title">إرسال وحفظ تلاوة للتلفاز</span>
+                                <span class="cast-subtitle" id="cast-mode-subtitle">تشغيل فوري وحفظ دائم في Download/Quran TV</span>
                             </div>
                         </div>
-                        <button class="btn-tap btn-cast-upload" onclick="triggerAudioPicker()" title="اختيار ملف صوتي من الهاتف">
+                        <button class="btn-tap btn-cast-upload" id="btn-cast-upload" onclick="triggerAudioPicker()" title="اختيار ملف أو عدة ملفات صوتية من الهاتف">
                             <svg class="icon-svg" style="width:16px; height:16px;" viewBox="0 0 24 24"><path d="M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z"/></svg>
-                            <span>اختيار ملف</span>
+                            <span id="cast-btn-label">اختيار ملفات</span>
                         </button>
-                        <input type="file" id="file-picker" accept="audio/*,.mp3,.m4a,.wav,.aac,.ogg,.flac" style="display:none;" onchange="handleFileSelected(this)">
+                        <input type="file" id="file-picker" accept="audio/*,.mp3,.m4a,.wav,.aac,.ogg,.flac,.opus" multiple style="display:none;" onchange="handleFileSelected(this)">
                     </div>
 
-                    <!-- Upload Progress Modal / Indicator -->
+                    <!-- Mode Segmented Selector: Save Permanently vs Temporary Cast -->
+                    <div class="cast-mode-segmented">
+                        <button type="button" class="cast-mode-btn active" id="cast-mode-save" onclick="setCastMode('save')">تشغيل + حفظ في Download</button>
+                        <button type="button" class="cast-mode-btn" id="cast-mode-temp" onclick="setCastMode('temp')">تشغيل مؤقت فقط</button>
+                    </div>
+
+                    <div class="cast-storage-hint" id="cast-storage-hint">
+                        <span id="cast-hint-path">الحفظ في Download/Quran TV بنفس الاسم والغلاف</span>
+                        <span id="cast-free-space"></span>
+                    </div>
+
+                    <!-- Upload Progress Indicator -->
                     <div class="cast-progress-box" id="cast-progress-box" style="display:none;">
                         <div class="cast-prog-top">
                             <span class="cast-prog-filename" id="cast-filename">surah.mp3</span>
@@ -1372,6 +1508,9 @@ class LocalHttpServer(
                         </div>
                         <span class="cast-prog-status" id="cast-status-txt">جاري نقل الملف للتلفاز...</span>
                     </div>
+
+                    <!-- Transfer / Save Confirmation Pill -->
+                    <div class="cast-result-pill" id="cast-result-pill"></div>
                 </div>
 
                 <!-- 6. Playlist & Search Sheet -->
@@ -1593,6 +1732,11 @@ class LocalHttpServer(
                                 updateVolumeIcon(v, status.isMuted);
                             }
 
+                            // Storage availability info for Download/Quran TV card
+                            lastTvStorageStatus.canSave = status.canSaveToDownloads !== false;
+                            lastTvStorageStatus.availableBytes = status.availableSpaceBytes || -1;
+                            updateCastHintUi();
+
                             // Highlight active item in playlist
                             highlightPlayingTrack();
                         })
@@ -1637,77 +1781,345 @@ class LocalHttpServer(
                         .catch(err => console.error('Failed to load tracks list:', err));
                 }
 
-                /* Phone Audio Casting Logic */
+                /* Phone Audio Casting & Permanent Download/Quran TV Saving Logic */
+                let castMode = 'save';
+                let isCastUploading = false;
+                let lastTvStorageStatus = { canSave: true, availableBytes: -1 };
+                let castResultHideTimer = null;
+
+                try {
+                    const savedPref = localStorage.getItem('qurantv_cast_mode');
+                    if (savedPref === 'temp' || savedPref === 'save') castMode = savedPref;
+                } catch (e) {}
+
+                function formatSpaceBytes(bytes) {
+                    if (!bytes || bytes < 0) return '';
+                    const gb = bytes / (1024 * 1024 * 1024);
+                    if (gb >= 1) return 'المتاح: ' + gb.toFixed(1) + ' GB';
+                    const mb = bytes / (1024 * 1024);
+                    return 'المتاح: ' + Math.round(mb) + ' MB';
+                }
+
+                function updateCastHintUi() {
+                    const hintRow = document.getElementById('cast-storage-hint');
+                    const hintPath = document.getElementById('cast-hint-path');
+                    const freeEl = document.getElementById('cast-free-space');
+                    const sub = document.getElementById('cast-mode-subtitle');
+
+                    if (castMode === 'save') {
+                        sub.innerText = 'تشغيل فوري وحفظ دائم في Download/Quran TV';
+                        if (lastTvStorageStatus.canSave === false) {
+                            hintRow.classList.add('warn');
+                            hintPath.innerText = 'يرجى منح إذن التخزين على التلفاز للحفظ الدائم';
+                        } else {
+                            hintRow.classList.remove('warn');
+                            hintPath.innerText = 'الحفظ في Download/Quran TV بنفس الاسم والغلاف';
+                        }
+                    } else {
+                        hintRow.classList.remove('warn');
+                        sub.innerText = 'تشغيل فوري مؤقت دون شغل مساحة الشاشة';
+                        hintPath.innerText = 'وضع البث المؤقت — لا يتم الحفظ في الذاكرة الدائمة';
+                    }
+                    freeEl.innerText = formatSpaceBytes(lastTvStorageStatus.availableBytes);
+                }
+
+                function setCastMode(mode) {
+                    castMode = (mode === 'temp') ? 'temp' : 'save';
+                    try { localStorage.setItem('qurantv_cast_mode', castMode); } catch (e) {}
+                    document.getElementById('cast-mode-save').classList.toggle('active', castMode === 'save');
+                    document.getElementById('cast-mode-temp').classList.toggle('active', castMode === 'temp');
+                    updateCastHintUi();
+                }
+
+                function showCastResultBanner(text, isWarn) {
+                    const pill = document.getElementById('cast-result-pill');
+                    pill.innerText = text;
+                    pill.className = 'cast-result-pill' + (isWarn ? ' warn' : '');
+                    pill.style.display = 'flex';
+                    clearTimeout(castResultHideTimer);
+                    castResultHideTimer = setTimeout(() => {
+                        pill.style.display = 'none';
+                    }, 5500);
+                }
+
                 function triggerAudioPicker() {
+                    if (isCastUploading) return;
                     document.getElementById('file-picker').click();
                 }
 
                 function handleFileSelected(input) {
                     if (!input.files || input.files.length === 0) return;
-                    const file = input.files[0];
-                    uploadAndCastAudio(file);
-                    // Reset input so user can pick same file again if desired
+                    const files = Array.from(input.files);
                     input.value = '';
+                    uploadCastQueue(files);
                 }
 
-                function uploadAndCastAudio(file) {
+                async function uploadCastQueue(files) {
+                    if (isCastUploading || !files.length) return;
+                    isCastUploading = true;
+                    const uploadBtn = document.getElementById('btn-cast-upload');
+                    uploadBtn.style.opacity = '0.6';
+
+                    const total = files.length;
+                    let savedCount = 0;
+                    let tempCount = 0;
+                    let lastSavedName = '';
+                    let lastWarning = null;
+                    let lastError = null;
+
+                    for (let i = 0; i < total; i++) {
+                        try {
+                            const res = await uploadSingleAudio(files[i], i, total);
+                            if (res && res.status === 'success') {
+                                lastSavedName = res.savedFileName || files[i].name;
+                                if (res.savedPermanently) savedCount++;
+                                else tempCount++;
+                                if (res.warning) lastWarning = res.warning;
+                            } else {
+                                lastError = (res && res.message) ? res.message : 'فشل نقل الملف';
+                            }
+                        } catch (err) {
+                            lastError = 'تعذر الاتصال بالشاشة أثناء نقل ' + files[i].name;
+                        }
+                    }
+
                     const progressBox = document.getElementById('cast-progress-box');
-                    const filenameTxt = document.getElementById('cast-filename');
-                    const percentTxt = document.getElementById('cast-percent');
-                    const fillBar = document.getElementById('cast-prog-fill');
-                    const statusTxt = document.getElementById('cast-status-txt');
+                    setTimeout(() => {
+                        progressBox.style.display = 'none';
+                        pollStatus();
+                        loadTracks();
+                    }, 1600);
 
-                    progressBox.style.display = 'flex';
-                    filenameTxt.innerText = file.name;
-                    percentTxt.innerText = '0%';
-                    fillBar.style.width = '0%';
-                    statusTxt.innerText = 'جاري نقل الملف للتلفاز...';
+                    if (lastError && savedCount === 0 && tempCount === 0) {
+                        showCastResultBanner(lastError, true);
+                    } else if (lastWarning) {
+                        showCastResultBanner(lastWarning, true);
+                    } else if (savedCount > 0) {
+                        const msg = total > 1
+                            ? ('تم حفظ ' + savedCount + ' تلاوة في Download/Quran TV وبدأ التشغيل')
+                            : ('تم الحفظ في Download/Quran TV: ' + lastSavedName);
+                        showCastResultBanner(msg, false);
+                    } else if (tempCount > 0) {
+                        const msg = total > 1
+                            ? ('تم إرسال ' + tempCount + ' تلاوة للتشغيل المؤقت')
+                            : ('تم البث المؤقت على التلفاز: ' + lastSavedName);
+                        showCastResultBanner(msg, false);
+                    }
 
-                    const xhr = new XMLHttpRequest();
-                    const url = '/api/cast_audio?filename=' + encodeURIComponent(file.name);
+                    uploadBtn.style.opacity = '1';
+                    isCastUploading = false;
+                }
 
-                    xhr.open('POST', url, true);
-                    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+                function uploadSingleAudio(file, index, total) {
+                    return new Promise((resolve, reject) => {
+                        const progressBox = document.getElementById('cast-progress-box');
+                        const filenameTxt = document.getElementById('cast-filename');
+                        const percentTxt = document.getElementById('cast-percent');
+                        const fillBar = document.getElementById('cast-prog-fill');
+                        const statusTxt = document.getElementById('cast-status-txt');
 
-                    xhr.upload.onprogress = function(e) {
-                        if (e.lengthComputable) {
-                            const percent = Math.round((e.loaded / e.total) * 100);
-                            percentTxt.innerText = percent + '%';
-                            fillBar.style.width = percent + '%';
-                            if (percent >= 100) {
-                                statusTxt.innerText = 'اكتمل النقل، جاري تشغيل التلاوة على الشاشة...';
+                        const prefix = total > 1 ? ('(' + (index + 1) + '/' + total + ') ') : '';
+                        progressBox.style.display = 'flex';
+                        filenameTxt.innerText = prefix + file.name;
+                        percentTxt.innerText = '0%';
+                        fillBar.style.width = '0%';
+                        statusTxt.innerText = castMode === 'save'
+                            ? 'جاري النقل والحفظ في Download/Quran TV...'
+                            : 'جاري النقل للتشغيل المؤقت...';
+
+                        const xhr = new XMLHttpRequest();
+                        const playNowParam = (index === 0) ? 'true' : 'false';
+                        const url = '/api/cast_audio?filename=' + encodeURIComponent(file.name) +
+                            '&mode=' + encodeURIComponent(castMode) +
+                            '&playNow=' + playNowParam;
+
+                        xhr.open('POST', url, true);
+                        xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+
+                        xhr.upload.onprogress = function(e) {
+                            if (e.lengthComputable) {
+                                const percent = Math.round((e.loaded / e.total) * 100);
+                                percentTxt.innerText = percent + '%';
+                                fillBar.style.width = percent + '%';
+                                if (percent >= 100) {
+                                    statusTxt.innerText = castMode === 'save'
+                                        ? 'اكتمل النقل، جاري الحفظ والتشغيل على الشاشة...'
+                                        : 'اكتمل النقل، جاري التشغيل على الشاشة...';
+                                }
+                            }
+                        };
+
+                        xhr.onload = function() {
+                            if (xhr.status >= 200 && xhr.status < 300) {
+                                percentTxt.innerText = '100%';
+                                fillBar.style.width = '100%';
+                                statusTxt.innerText = 'تم الإرسال بنجاح!';
+                                try {
+                                    resolve(JSON.parse(xhr.responseText));
+                                } catch (e) {
+                                    resolve({ status: 'success', savedFileName: file.name, savedPermanently: castMode === 'save' });
+                                }
+                            } else {
+                                statusTxt.innerText = 'فشل نقل الملف.';
+                                reject(new Error('HTTP ' + xhr.status));
+                            }
+                        };
+
+                        xhr.onerror = function() {
+                            statusTxt.innerText = 'تعذر الاتصال بالشاشة.';
+                            reject(new Error('Network error'));
+                        };
+
+                        xhr.send(file);
+                    });
+                }
+
+                setCastMode(castMode);
+
+                function syncPhoneTimeToTv() {
+                    try {
+                        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+                        fetch('/api/sync_time?epochMs=' + Date.now() + '&tz=' + encodeURIComponent(tz))
+                            .catch(() => {});
+                    } catch (e) {}
+                }
+
+                /* Physical Specular Rim Engine (specular-rim.ts + rim.ts port) */
+                (function initSpecularRims() {
+                    const IDENTITY = [1, 0, 0, 1];
+                    const TARGET = '.top-capsule,.btn-disc-primary,.btn-disc-secondary,.btn-toggle,.night-mode-pill,.timer-segment-btn.active,.cast-mode-btn.active,.btn-vol-action,.btn-vol-mute,.btn-cast-upload,.volume-badge,.cast-icon-badge';
+                    function multiply(a, b) {
+                        return [a[0]*b[0]+a[2]*b[1], a[1]*b[0]+a[3]*b[1], a[0]*b[2]+a[2]*b[3], a[1]*b[2]+a[3]*b[3]];
+                    }
+                    function intensity(nx, ny) {
+                        const dot = -(nx + ny) / Math.SQRT2;
+                        return 0.06 + 0.54 * Math.pow(Math.max(0, dot), 6) + 0.28 * Math.pow(Math.max(0, -dot), 6);
+                    }
+                    function boundary(x, y, w, h, radius) {
+                        const r = Math.max(0, Math.min(radius, w/2, h/2));
+                        const px = x - w/2, py = y - h/2, qx = Math.abs(px) - (w/2 - r), qy = Math.abs(py) - (h/2 - r);
+                        const ox = Math.max(qx, 0), oy = Math.max(qy, 0), length = Math.hypot(ox, oy);
+                        const distance = Math.min(Math.max(qx, qy), 0) + length - r;
+                        const nx = length > 0 ? Math.sign(px)*ox/length : qx > qy ? Math.sign(px) : 0;
+                        const ny = length > 0 ? Math.sign(py)*oy/length : qx > qy ? 0 : Math.sign(py);
+                        return { distance, nx, ny };
+                    }
+                    function sampleRim(x, y, w, h, r, m, dpr) {
+                        const { distance, nx, ny } = boundary(x, y, w, h, r);
+                        const det = m[0]*m[3] - m[1]*m[2];
+                        if (Math.abs(det) < 1e-8) return { coverage: 0, intensity: 0 };
+                        const sx = (m[3]*nx - m[1]*ny) / det, sy = (-m[2]*nx + m[0]*ny) / det;
+                        const norm = Math.hypot(sx, sy);
+                        if (!norm) return { coverage: 0, intensity: 0 };
+                        const d = distance / norm, aa = 1 / dpr;
+                        const coverage = Math.max(0, Math.min(1, 0.5 - (Math.abs(d + 0.5) - 0.5) / aa));
+                        return { coverage, intensity: intensity(sx/norm, sy/norm) };
+                    }
+                    function rasterRim(w, h, r, m, dpr) {
+                        const scale = Math.max(Math.hypot(m[0], m[1]), Math.hypot(m[2], m[3]), 0.01);
+                        const pw = Math.max(1, Math.ceil(w*dpr*scale - 1e-4)), ph = Math.max(1, Math.ceil(h*dpr*scale - 1e-4));
+                        const pixels = new Uint8ClampedArray(pw * ph * 4);
+                        const det = Math.abs(m[0]*m[3] - m[1]*m[2]);
+                        if (det < 1e-8) return { pixels, width: pw, height: ph };
+                        const inverseBound = Math.hypot(m[0], m[1], m[2], m[3]) / det;
+                        const band = (1 + 1/dpr) * inverseBound;
+                        const radius = Math.max(0, Math.min(r, w/2, h/2));
+                        for (let row = 0; row < ph; row++) {
+                            const y = (row + 0.5)*h/ph, dy = Math.max(radius - y, y - (h - radius), 0);
+                            const outer = radius - Math.sqrt(Math.max(0, Math.pow(radius + band, 2) - dy*dy));
+                            const inner = Math.max(band, radius - Math.sqrt(Math.max(0, Math.pow(Math.max(0, radius - band), 2) - dy*dy)));
+                            const full = y < band || y > h - band || dy > Math.max(0, radius - band);
+                            const left = Math.max(0, Math.floor(outer*pw/w));
+                            const leftEnd = Math.min(pw, Math.ceil(inner*pw/w));
+                            const right = Math.max(leftEnd, Math.floor((w - inner)*pw/w));
+                            const rightEnd = Math.min(pw, Math.ceil((w - outer)*pw/w));
+                            for (let col = full ? 0 : left; col < (full ? pw : rightEnd); col++) {
+                                if (!full && col >= leftEnd && col < right) { col = right - 1; continue; }
+                                const s = sampleRim((col + 0.5)*w/pw, y, w, h, radius, m, dpr);
+                                if (!s.coverage) continue;
+                                const at = (row*pw + col) * 4;
+                                pixels[at] = pixels[at+1] = pixels[at+2] = 255;
+                                pixels[at+3] = Math.round(255 * s.coverage * s.intensity);
                             }
                         }
-                    };
-
-                    xhr.onload = function() {
-                        if (xhr.status >= 200 && xhr.status < 300) {
-                            percentTxt.innerText = '100%';
-                            fillBar.style.width = '100%';
-                            statusTxt.innerText = 'تم البدء بالتشغيل بنجاح!';
-                            setTimeout(() => {
-                                progressBox.style.display = 'none';
-                                pollStatus();
-                                loadTracks();
-                            }, 2500);
-                        } else {
-                            statusTxt.innerText = 'فشل نقل الملف. يرجى المحاولة ثانية.';
-                            setTimeout(() => {
-                                progressBox.style.display = 'none';
-                            }, 3500);
+                        return { pixels, width: pw, height: ph };
+                    }
+                    function angle(v) {
+                        const n = parseFloat(v) || 0;
+                        return v.endsWith('turn') ? n*2*Math.PI : v.endsWith('rad') ? n : n*Math.PI/180;
+                    }
+                    function linear(el) {
+                        let res = IDENTITY;
+                        for (let node = el; node; node = node.parentElement) {
+                            const st = getComputedStyle(node);
+                            const tr = new DOMMatrix(st.transform === 'none' ? undefined : st.transform);
+                            const vals = st.scale && st.scale !== 'none' ? st.scale.split(/\s+/).map(Number) : [1];
+                            const rot = angle(st.rotate || '0'), c = Math.cos(rot), s = Math.sin(rot);
+                            const loc = multiply([c, s, -s, c], multiply([vals[0], 0, 0, vals[1] != null ? vals[1] : vals[0]], [tr.a, tr.b, tr.c, tr.d]));
+                            res = multiply(loc, res);
                         }
-                    };
+                        return res;
+                    }
+                    const owners = new Map();
+                    function draw(el, owner) {
+                        if (!el.isConnected || !el.getClientRects().length) return;
+                        const st = getComputedStyle(el);
+                        const w = parseFloat(st.width) || el.offsetWidth, h = parseFloat(st.height) || el.offsetHeight;
+                        if (w <= 0 || h <= 0) return;
+                        const rad = st.borderTopLeftRadius;
+                        const r = Math.min(w/2, h/2, rad.endsWith('%') ? parseFloat(rad)*Math.min(w, h)/100 : parseFloat(rad) || 0);
+                        const m = linear(el), dpr = devicePixelRatio || 1;
+                        const key = [w, h, r, dpr, ...m].map(n => n.toFixed(5)).join('|');
+                        if (key === owner.key) return;
+                        const frame = rasterRim(w, h, r, m, dpr);
+                        owner.canvas.width = frame.width; owner.canvas.height = frame.height;
+                        const ctx = owner.canvas.getContext('2d');
+                        if (!ctx) return;
+                        ctx.putImageData(new ImageData(frame.pixels, frame.width, frame.height), 0, 0);
+                        owner.key = key;
+                    }
+                    const resize = new ResizeObserver(entries => {
+                        for (const entry of entries) { const o = owners.get(entry.target); if (o) draw(entry.target, o); }
+                    });
+                    function discover() {
+                        for (const [el, o] of owners) {
+                            if (!el.isConnected || !el.matches(TARGET)) {
+                                resize.unobserve(el); o.canvas.remove(); el.removeAttribute('data-qf-rim'); owners.delete(el);
+                            }
+                        }
+                        document.querySelectorAll(TARGET).forEach(el => {
+                            const ex = owners.get(el);
+                            if (ex) { if (ex.canvas.parentElement !== el) el.append(ex.canvas); return; }
+                            const canvas = document.createElement('canvas');
+                            canvas.className = 'qf-specular-rim';
+                            canvas.setAttribute('aria-hidden', 'true');
+                            el.setAttribute('data-qf-rim', el.matches('.timer-segment-btn.active,.cast-mode-btn.active') ? 'nested' : 'single');
+                            el.append(canvas);
+                            const o = { canvas, key: '' }; owners.set(el, o); resize.observe(el); draw(el, o);
+                        });
+                    }
+                    const mutation = new MutationObserver(records => {
+                        let structural = false; const dirty = new Set();
+                        for (const rec of records) {
+                            const t = rec.target;
+                            if (t instanceof HTMLCanvasElement) continue;
+                            if (rec.type === 'childList') {
+                                if ([...rec.addedNodes, ...rec.removedNodes].some(n => !(n instanceof HTMLCanvasElement))) structural = true;
+                            } else if (t instanceof HTMLElement) {
+                                if (rec.attributeName === 'class') structural = true;
+                                for (const el of owners.keys()) if (el === t || t.contains(el)) dirty.add(el);
+                            }
+                        }
+                        if (structural) discover();
+                        for (const el of dirty) { const o = owners.get(el); if (o) draw(el, o); }
+                    });
+                    mutation.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['style', 'class', 'hidden', 'dir'] });
+                    addEventListener('resize', () => owners.forEach((o, el) => draw(el, o)));
+                    discover();
+                })();
 
-                    xhr.onerror = function() {
-                        statusTxt.innerText = 'تعذر الاتصال بالشاشة.';
-                        setTimeout(() => {
-                            progressBox.style.display = 'none';
-                        }, 3500);
-                    };
-
-                    xhr.send(file);
-                }
-
+                syncPhoneTimeToTv();
+                setInterval(syncPhoneTimeToTv, 60000);
                 setInterval(pollStatus, 1000);
                 setInterval(loadTracks, 3000);
                 pollStatus();

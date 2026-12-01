@@ -111,7 +111,15 @@ class QuranAudioPlayer(
 
                 // Strictly local file source (zero internet)
                 if (track.uri != null) {
-                    setDataSource(context, track.uri)
+                    try {
+                        setDataSource(context, track.uri)
+                    } catch (e: Exception) {
+                        if (track.filePath.isNotBlank() && java.io.File(track.filePath).canRead()) {
+                            setDataSource(track.filePath)
+                        } else {
+                            throw e
+                        }
+                    }
                 } else {
                     setDataSource(track.filePath)
                 }

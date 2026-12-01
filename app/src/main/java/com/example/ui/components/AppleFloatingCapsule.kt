@@ -1,8 +1,6 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,10 +41,7 @@ fun AppleFloatingCapsule(
             )
             .clip(capsuleShape)
             .background(AppleSecondaryBackground) // #1C1C1E
-            .border(
-                border = BorderStroke(0.6.dp, Color(0x1FFFFFFF)), // Specular Hairline (border-white/8)
-                shape = capsuleShape
-            )
+            .specularRim(cornerRadius = 9999.dp, isCircular = false)
             .padding(horizontal = 16.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center
     ) {
