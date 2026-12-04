@@ -4,11 +4,13 @@ import android.app.Application
 import android.content.Context
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AudioTrack
 import com.example.data.PreferencesManager
+import com.example.data.QuranMediaSaver
 import com.example.data.QuranScanner
 import com.example.data.ReciterCategorizer
 import com.example.data.ReciterCategory
@@ -30,12 +32,30 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 enum class ViewMode {
     ALL,
     FAVORITES
 }
+
+enum class NoticeType {
+    INFO,
+    SUCCESS,
+    TIMER,
+    NIGHT,
+    RENAME,
+    DELETE,
+    WARNING,
+    ERROR
+}
+
+data class AppNotice(
+    val id: Long,
+    val message: String,
+    val type: NoticeType = NoticeType.INFO
+)
 
 data class QuranPlayerUiState(
     val tracks: List<AudioTrack> = emptyList(),
@@ -50,7 +70,6 @@ data class QuranPlayerUiState(
     val isShuffle: Boolean = false,
     val hasStoragePermission: Boolean = false,
     val isLoadingFiles: Boolean = false,
-    val errorMessage: String? = null,
     
     // New Advanced Features State
     val favorites: Set<String> = emptySet(),
@@ -59,6 +78,7 @@ data class QuranPlayerUiState(
     val isSearchActive: Boolean = false,
     val sleepTimerMinutes: Int? = null,
     val sleepTimerRemainingSeconds: Int = 0,
+    val sleepUntilEndOfTrack: Boolean = false,
     val isScreensaverActive: Boolean = false,
 
     // Smart Categorization
@@ -77,8 +97,8 @@ data class QuranPlayerUiState(
     val isQrDialogVisible: Boolean = false,
     val isTimeDialogVisible: Boolean = false,
 
-    // Transient non-error banner (e.g. file saved to Download/Quran TV)
-    val noticeMessage: String? = null
+    // Unified Compact Floating Top Capsule Notice
+    val topNotice: AppNotice? = null
 )
 
 class QuranPlayerViewModel(application: Application) : AndroidViewModel(application) {
@@ -124,10 +144,10 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.update {
                 it.copy(
                     isPlaying = false,
-                    isBuffering = false,
-                    errorMessage = msg
+                    isBuffering = false
                 )
             }
+            showTransientNotice(msg, NoticeType.ERROR, durationMs = 3000L)
             stopProgressTracker()
             QuranAudioService.updateService(getApplication(), _uiState.value.currentTrack, false)
         }
@@ -189,6 +209,12 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 onPlayCustomAudio = { savedResult, playNow -> playCastedAudio(savedResult, playNow) },
                 onSyncTime = { epochMs, tz -> syncTimeFromPhone(epochMs, tz) },
                 onSeekMs = { posMs -> seekToMs(posMs) },
+                onRenameTrack = { id, newTitle, newReciter ->
+                    runBlocking { renameTrackSync(id, newTitle, newReciter) }
+                },
+                onDeleteTrack = { id ->
+                    runBlocking { deleteTrackSync(id) }
+                },
                 getCurrentState = { _uiState.value }
             ).apply {
                 start()
@@ -206,70 +232,107 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun loadAudioFiles() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingFiles = true, tracks = emptyList(), errorMessage = null) }
+            val existingTracks = _uiState.value.tracks
+            val cachedTracks = if (existingTracks.isEmpty()) {
+                QuranScanner.loadCachedLibrary(getApplication())
+            } else {
+                existingTracks
+            }
+
+            if (cachedTracks.isNotEmpty()) {
+                applyScannedTracks(
+                    tracks = cachedTracks,
+                    isInitialFastCache = true
+                )
+            } else {
+                _uiState.update { it.copy(isLoadingFiles = true) }
+            }
+
             try {
-                val scannedTracks = QuranScanner.scanDownloadFolder(getApplication())
-                    .distinctBy { it.fileName.lowercase() }
-                val bookmark = prefsManager.getBookmark()
-                
-                var restoredTrack: AudioTrack? = null
-                var restoredPosMs = 0L
+                val scannedTracks = QuranScanner.scanDownloadFolder(
+                    context = getApplication(),
+                    cachedTracks = cachedTracks
+                ).distinctBy { it.fileName.lowercase() }
 
-                if (bookmark != null) {
-                    restoredTrack = scannedTracks.find { it.filePath == bookmark.first }
-                    if (restoredTrack != null) {
-                        restoredPosMs = bookmark.second
-                    }
-                }
-
-                val generatedCategories = ReciterCategorizer.categorize(scannedTracks)
-
-                _uiState.update { state ->
-                    val selected = state.currentTrack?.let { curr ->
-                        scannedTracks.find { it.filePath == curr.filePath }
-                    } ?: restoredTrack ?: scannedTracks.firstOrNull()
-
-                    val selectedIndex = if (selected != null) scannedTracks.indexOfFirst { it.id == selected.id } else -1
-                    val posMs = if (selected?.filePath == restoredTrack?.filePath) restoredPosMs else 0L
-                    val duration = selected?.durationMs ?: 0L
-                    val prog = if (duration > 0) (posMs.toFloat() / duration).coerceIn(0f, 1f) else 0f
-
-                    val validCategoryId = if (generatedCategories.any { it.id == state.selectedCategoryId }) {
-                        state.selectedCategoryId
-                    } else {
-                        ReciterCategorizer.ALL_CATEGORY_ID
-                    }
-
-                    state.copy(
+                val changed = cachedTracks.isEmpty() || tracksDiffer(cachedTracks, scannedTracks)
+                if (changed) {
+                    applyScannedTracks(
                         tracks = scannedTracks,
-                        categories = generatedCategories,
-                        selectedCategoryId = validCategoryId,
-                        currentTrack = selected,
-                        currentTrackIndex = selectedIndex,
-                        currentPositionMs = posMs,
-                        durationMs = duration,
-                        progress = prog,
-                        isLoadingFiles = false
+                        isInitialFastCache = false
                     )
-                }
-
-                // If bookmark track was restored, seek player to saved position
-                if (restoredTrack != null && restoredPosMs > 0) {
-                    player.playTrack(restoredTrack) {
-                        player.seekTo(restoredPosMs)
-                        player.pause()
-                        _uiState.update { it.copy(isPlaying = false, isBuffering = false) }
-                    }
+                } else {
+                    _uiState.update { it.copy(isLoadingFiles = false) }
                 }
             } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isLoadingFiles = false,
-                        tracks = emptyList(),
-                        errorMessage = "حدث خطأ أثناء فحص مجلد Download: ${e.message}"
-                    )
+                if (cachedTracks.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingFiles = false,
+                            tracks = emptyList()
+                        )
+                    }
+                    showTransientNotice("تعذر فحص ملفات التخزين", NoticeType.ERROR, durationMs = 3000L)
+                } else {
+                    _uiState.update { it.copy(isLoadingFiles = false) }
                 }
             }
+        }
+    }
+
+    private fun tracksDiffer(oldList: List<AudioTrack>, newList: List<AudioTrack>): Boolean {
+        if (oldList.size != newList.size) return true
+        for (i in oldList.indices) {
+            val a = oldList[i]
+            val b = newList[i]
+            if (a.id != b.id || a.sizeBytes != b.sizeBytes || a.durationMs != b.durationMs || a.lastModifiedMs != b.lastModifiedMs) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun applyScannedTracks(tracks: List<AudioTrack>, isInitialFastCache: Boolean) {
+        val lastTrackPath = prefsManager.getLastTrackPath()
+        val generatedCategories = ReciterCategorizer.categorize(tracks)
+
+        _uiState.update { state ->
+            val current = state.currentTrack
+            val selected = current?.let { curr ->
+                tracks.find { it.filePath == curr.filePath } ?: curr
+            } ?: lastTrackPath?.let { path ->
+                tracks.find { it.filePath == path }
+            } ?: tracks.firstOrNull()
+
+            val selectedIndex = if (selected != null) tracks.indexOfFirst { it.id == selected.id } else -1
+
+            // Smart Per-Track Resume restoration (STRICTLY WITHOUT auto-play on startup)
+            val savedPosMs = if (!state.isPlaying && !player.hasActivePlayer && selected != null) {
+                val rawSaved = prefsManager.getTrackPosition(selected.filePath)
+                if (selected.durationMs > 0L && rawSaved >= selected.durationMs - 2500L) 0L else rawSaved
+            } else {
+                state.currentPositionMs
+            }
+
+            val duration = selected?.durationMs?.takeIf { it > 0 } ?: state.durationMs
+            val prog = if (duration > 0) (savedPosMs.toFloat() / duration).coerceIn(0f, 1f) else 0f
+
+            val validCategoryId = if (generatedCategories.any { it.id == state.selectedCategoryId }) {
+                state.selectedCategoryId
+            } else {
+                ReciterCategorizer.ALL_CATEGORY_ID
+            }
+
+            state.copy(
+                tracks = tracks,
+                categories = generatedCategories,
+                selectedCategoryId = validCategoryId,
+                currentTrack = selected,
+                currentTrackIndex = selectedIndex,
+                currentPositionMs = savedPosMs,
+                durationMs = duration,
+                progress = prog,
+                isLoadingFiles = if (isInitialFastCache) false else false
+            )
         }
     }
 
@@ -277,26 +340,52 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
         saveBookmark()
         val tracks = _uiState.value.tracks
         val index = tracks.indexOfFirst { it.id == track.id }
+
+        val rawSavedMs = if (track.filePath.isNotBlank()) prefsManager.getTrackPosition(track.filePath) else 0L
+        val resumeMs = if (track.durationMs > 0L && rawSavedMs >= track.durationMs - 2500L) 0L else rawSavedMs
+        val initialProg = if (track.durationMs > 0L && resumeMs > 0L) {
+            (resumeMs.toFloat() / track.durationMs).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
         _uiState.update {
             it.copy(
                 currentTrack = track,
                 currentTrackIndex = index,
                 isBuffering = true,
                 isPlaying = false,
-                currentPositionMs = 0L,
+                currentPositionMs = resumeMs,
                 durationMs = track.durationMs,
-                progress = 0f,
-                errorMessage = null
+                progress = initialProg
             )
         }
 
-        player.playTrack(track) {
+        if (track.filePath.isNotBlank()) {
+            prefsManager.saveBookmark(track.filePath, resumeMs)
+        }
+
+        if (resumeMs > 5000L) {
+            showTransientNotice(
+                "استئناف من ${AudioTrack.formatDuration(resumeMs)}",
+                NoticeType.INFO,
+                durationMs = 2400L
+            )
+        }
+
+        player.playTrack(track, startPositionMs = resumeMs) {
             val actualDuration = player.duration
+            val effectiveDuration = if (actualDuration > 0) actualDuration else track.durationMs
+            val currentPos = player.currentPosition.takeIf { it > 0 } ?: resumeMs
+            val prog = if (effectiveDuration > 0) (currentPos.toFloat() / effectiveDuration).coerceIn(0f, 1f) else 0f
+
             _uiState.update {
                 it.copy(
                     isPlaying = true,
                     isBuffering = false,
-                    durationMs = if (actualDuration > 0) actualDuration else track.durationMs
+                    currentPositionMs = currentPos,
+                    durationMs = effectiveDuration,
+                    progress = prog
                 )
             }
             startProgressTracker()
@@ -309,7 +398,7 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val state = _uiState.value
         val track = state.currentTrack ?: state.tracks.firstOrNull() ?: return
 
-        if (state.currentTrack == null) {
+        if (state.currentTrack == null || !player.hasActivePlayer) {
             selectAndPlayTrack(track)
             return
         }
@@ -332,10 +421,10 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun pausePlayback() {
         val curr = _uiState.value.currentTrack
+        saveBookmark()
         player.pause {
             _uiState.update { it.copy(isPlaying = false) }
         }
-        saveBookmark()
         _uiState.update { it.copy(isPlaying = false) }
         stopProgressTracker()
         QuranAudioService.updateService(getApplication(), curr, false)
@@ -356,14 +445,24 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
         prefsManager.setNightMode(newMode)
         player.setNightMode(newMode)
         _uiState.update { it.copy(isNightMode = newMode) }
+        showTransientNotice(
+            if (newMode) "تم تفعيل الوضع الليلي" else "تم إيقاف الوضع الليلي",
+            NoticeType.NIGHT,
+            durationMs = 2200L
+        )
     }
 
     // =========================================================================
     // FAVORITES & VIEW MODE
     // =========================================================================
     fun toggleFavorite(track: AudioTrack) {
-        prefsManager.toggleFavorite(track.filePath)
+        val added = prefsManager.toggleFavorite(track.filePath)
         _uiState.update { it.copy(favorites = prefsManager.getFavorites()) }
+        showTransientNotice(
+            if (added) "أُضيفت للمفضلة" else "أُزيلت من المفضلة",
+            NoticeType.INFO,
+            durationMs = 2000L
+        )
     }
 
     fun setViewMode(mode: ViewMode) {
@@ -387,45 +486,92 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     // =========================================================================
-    // SLEEP TIMER
+    // SLEEP TIMER (MONOTONIC REALTIME + END OF CURRENT SURAH)
     // =========================================================================
     fun setSleepTimer(minutes: Int?, onFinish: (() -> Unit)? = null) {
+        if (minutes == -1) {
+            setSleepUntilEndOfTrack()
+            return
+        }
+
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         onSleepFinishedCallback = onFinish
 
+        val wasActive = _uiState.value.sleepTimerMinutes != null || _uiState.value.sleepUntilEndOfTrack
+
         if (minutes == null || minutes <= 0) {
-            _uiState.update { it.copy(sleepTimerMinutes = null, sleepTimerRemainingSeconds = 0) }
+            _uiState.update {
+                it.copy(
+                    sleepTimerMinutes = null,
+                    sleepTimerRemainingSeconds = 0,
+                    sleepUntilEndOfTrack = false
+                )
+            }
+            if (wasActive) {
+                showTransientNotice("تم إيقاف مؤقت النوم", NoticeType.TIMER, durationMs = 2200L)
+            }
             return
         }
 
         val totalSeconds = minutes * 60
-        _uiState.update { it.copy(sleepTimerMinutes = minutes, sleepTimerRemainingSeconds = totalSeconds) }
+        val deadlineElapsedMs = SystemClock.elapsedRealtime() + (minutes * 60_000L)
+        _uiState.update {
+            it.copy(
+                sleepTimerMinutes = minutes,
+                sleepTimerRemainingSeconds = totalSeconds,
+                sleepUntilEndOfTrack = false
+            )
+        }
+        showTransientNotice("المؤقت: بعد $minutes دقيقة", NoticeType.TIMER, durationMs = 2500L)
 
         sleepTimerJob = viewModelScope.launch {
-            var remaining = totalSeconds
-            while (isActive && remaining > 0) {
-                delay(1000L)
-                remaining--
-                _uiState.update { it.copy(sleepTimerRemainingSeconds = remaining) }
+            while (isActive) {
+                val remainingMs = deadlineElapsedMs - SystemClock.elapsedRealtime()
+                if (remainingMs <= 0L) break
+
+                val remainingSec = ((remainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+                if (_uiState.value.sleepTimerRemainingSeconds != remainingSec) {
+                    _uiState.update { it.copy(sleepTimerRemainingSeconds = remainingSec) }
+                }
+                delay(500L)
             }
 
-            if (remaining <= 0) {
-                // Sleep Timer Expired: stop playback safely and finish Activity
-                player.pause()
-                saveBookmark()
-                _uiState.update {
-                    it.copy(
-                        isPlaying = false,
-                        sleepTimerMinutes = null,
-                        sleepTimerRemainingSeconds = 0
-                    )
-                }
-                stopProgressTracker()
-                QuranAudioService.stopService(getApplication())
+            if (isActive) {
+                executeSleepStop("انتهى المؤقت — تم الإيقاف")
                 onSleepFinishedCallback?.invoke()
             }
         }
+    }
+
+    fun setSleepUntilEndOfTrack() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        onSleepFinishedCallback = null
+        _uiState.update {
+            it.copy(
+                sleepTimerMinutes = null,
+                sleepTimerRemainingSeconds = 0,
+                sleepUntilEndOfTrack = true
+            )
+        }
+        showTransientNotice("سيتوقف بنهاية السورة", NoticeType.TIMER, durationMs = 2500L)
+    }
+
+    private fun executeSleepStop(noticeText: String) {
+        saveBookmark()
+        player.pauseImmediately()
+        stopProgressTracker()
+        QuranAudioService.stopService(getApplication())
+        _uiState.update {
+            it.copy(
+                isPlaying = false,
+                sleepTimerMinutes = null,
+                sleepTimerRemainingSeconds = 0,
+                sleepUntilEndOfTrack = false
+            )
+        }
+        showTransientNotice(noticeText, NoticeType.TIMER, durationMs = 2800L)
     }
 
     // =========================================================================
@@ -436,12 +582,13 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     // =========================================================================
-    // BOOKMARK SAVING
+    // PER-TRACK SMART RESUME / BOOKMARK SAVING
     // =========================================================================
     fun saveBookmark() {
-        val curr = _uiState.value.currentTrack ?: return
-        val pos = player.currentPosition
-        if (curr.filePath.isNotBlank() && pos >= 0) {
+        val state = _uiState.value
+        val curr = state.currentTrack ?: return
+        val pos = if (player.hasActivePlayer) player.currentPosition else state.currentPositionMs
+        if (curr.filePath.isNotBlank() && pos >= 0L) {
             prefsManager.saveBookmark(curr.filePath, pos)
         }
     }
@@ -489,19 +636,28 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun seekToFraction(fraction: Float) {
-        val total = player.duration.takeIf { it > 0 } ?: _uiState.value.durationMs
+        val total = (if (player.hasActivePlayer) player.duration else 0L).takeIf { it > 0 }
+            ?: _uiState.value.durationMs
         if (total > 0) {
-            val targetMs = (fraction * total).toLong()
-            player.seekTo(targetMs)
-            updateCurrentProgressManually()
+            val targetMs = (fraction * total).toLong().coerceIn(0L, total)
+            seekToMs(targetMs)
         }
     }
 
     fun seekToMs(positionMs: Long) {
-        val total = player.duration.takeIf { it > 0 } ?: _uiState.value.durationMs
+        val total = (if (player.hasActivePlayer) player.duration else 0L).takeIf { it > 0 }
+            ?: _uiState.value.durationMs
         val clamped = if (total > 0) positionMs.coerceIn(0L, total) else positionMs.coerceAtLeast(0L)
-        player.seekTo(clamped)
-        updateCurrentProgressManually()
+        if (player.hasActivePlayer) {
+            player.seekTo(clamped)
+            updateCurrentProgressManually()
+        } else {
+            val prog = if (total > 0) (clamped.toFloat() / total).coerceIn(0f, 1f) else 0f
+            _uiState.update { it.copy(currentPositionMs = clamped, progress = prog) }
+        }
+        _uiState.value.currentTrack?.filePath?.takeIf { it.isNotBlank() }?.let {
+            prefsManager.saveBookmark(it, clamped)
+        }
     }
 
     fun cycleRepeatMode() {
@@ -519,29 +675,239 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update { it.copy(isShuffle = !it.isShuffle) }
     }
 
-    fun clearErrorMessage() {
-        _uiState.update { it.copy(errorMessage = null) }
-    }
-
     fun clearNoticeMessage() {
         noticeJob?.cancel()
-        _uiState.update { it.copy(noticeMessage = null) }
+        _uiState.update { it.copy(topNotice = null) }
     }
 
-    private fun showTransientNotice(message: String, durationMs: Long = 4500L) {
+    private fun abbreviateName(name: String, maxLen: Int = 18): String {
+        val clean = name.trim()
+        return if (clean.length <= maxLen) clean else clean.take(maxLen - 1).trimEnd() + "…"
+    }
+
+    private fun showTransientNotice(
+        message: String,
+        type: NoticeType = NoticeType.INFO,
+        durationMs: Long = 2600L
+    ) {
         noticeJob?.cancel()
-        _uiState.update { it.copy(noticeMessage = message) }
+        val notice = AppNotice(id = SystemClock.elapsedRealtimeNanos(), message = message, type = type)
+        _uiState.update { it.copy(topNotice = notice) }
         noticeJob = viewModelScope.launch {
             delay(durationMs)
-            _uiState.update { it.copy(noticeMessage = null) }
+            _uiState.update { state ->
+                if (state.topNotice?.id == notice.id) state.copy(topNotice = null) else state
+            }
+        }
+    }
+
+    // =========================================================================
+    // REMOTE & LOCAL FILE MANAGER (RENAME & DELETE)
+    // =========================================================================
+    fun renameTrack(track: AudioTrack, newTitleInput: String, newReciterInput: String? = null) {
+        viewModelScope.launch {
+            renameTrackSync(track.id, newTitleInput, newReciterInput)
+        }
+    }
+
+    fun deleteTrack(track: AudioTrack) {
+        viewModelScope.launch {
+            deleteTrackSync(track.id)
+        }
+    }
+
+    private suspend fun renameTrackSync(
+        trackId: String,
+        newTitleInput: String,
+        newReciterInput: String?
+    ): Pair<Boolean, String> {
+        val state = _uiState.value
+        val target = state.tracks.find { it.id == trackId }
+            ?: return Pair(false, "لم يتم العثور على التلاوة")
+
+        return try {
+            val appCtx = getApplication<Application>().applicationContext
+            val renamed = withContext(Dispatchers.IO) {
+                QuranMediaSaver.renameTrackFile(appCtx, target, newTitleInput, newReciterInput)
+            }
+
+            prefsManager.updateFavoritePath(target.filePath, renamed.filePath)
+            prefsManager.moveTrackPosition(target.filePath, renamed.filePath)
+
+            val updatedTrack = target.copy(
+                id = "file_${renamed.filePath.hashCode()}",
+                title = renamed.title,
+                surahNameArabic = renamed.title,
+                reciterOrSubtitle = renamed.subtitle,
+                fileName = renamed.fileName,
+                filePath = renamed.filePath,
+                uri = renamed.uri,
+                lastModifiedMs = renamed.lastModifiedMs,
+                reciterName = renamed.reciterName
+            )
+
+            var updatedListForCache: List<AudioTrack> = emptyList()
+            withContext(Dispatchers.Main.immediate) {
+                _uiState.update { s ->
+                    val newList = s.tracks.map { if (it.id == target.id) updatedTrack else it }
+                    updatedListForCache = newList
+                    val newCats = ReciterCategorizer.categorize(newList)
+                    val validCatId = if (newCats.any { it.id == s.selectedCategoryId }) {
+                        s.selectedCategoryId
+                    } else {
+                        ReciterCategorizer.ALL_CATEGORY_ID
+                    }
+                    val isCurr = s.currentTrack?.id == target.id
+                    val updatedCurr = if (isCurr) updatedTrack else s.currentTrack
+                    val newCurrIndex = updatedCurr?.let { c -> newList.indexOfFirst { it.id == c.id } } ?: -1
+
+                    s.copy(
+                        tracks = newList,
+                        categories = newCats,
+                        selectedCategoryId = validCatId,
+                        currentTrack = updatedCurr,
+                        currentTrackIndex = newCurrIndex,
+                        favorites = prefsManager.getFavorites()
+                    )
+                }
+                if (_uiState.value.currentTrack?.id == updatedTrack.id && _uiState.value.isPlaying) {
+                    QuranAudioService.updateService(appCtx, updatedTrack, true)
+                }
+            }
+
+            if (updatedListForCache.isNotEmpty()) {
+                QuranScanner.saveLibraryCache(appCtx, updatedListForCache)
+            }
+
+            val shortTitle = abbreviateName(updatedTrack.title)
+            withContext(Dispatchers.Main.immediate) {
+                showTransientNotice("تم التعديل: $shortTitle", NoticeType.RENAME, durationMs = 2600L)
+            }
+            Pair(true, "تم تعديل الاسم بنجاح")
+        } catch (e: Exception) {
+            val err = e.message ?: "تعذر تعديل التلاوة"
+            withContext(Dispatchers.Main.immediate) {
+                showTransientNotice(err, NoticeType.ERROR, durationMs = 3000L)
+            }
+            Pair(false, err)
+        }
+    }
+
+    private suspend fun deleteTrackSync(trackId: String): Pair<Boolean, String> {
+        val state = _uiState.value
+        val target = state.tracks.find { it.id == trackId }
+            ?: return Pair(false, "لم يتم العثور على التلاوة")
+
+        return try {
+            val appCtx = getApplication<Application>().applicationContext
+            val wasCurrent = state.currentTrack?.id == target.id
+
+            if (wasCurrent) {
+                withContext(Dispatchers.Main.immediate) {
+                    player.pauseImmediately()
+                    stopProgressTracker()
+                    QuranAudioService.stopService(appCtx)
+                }
+            }
+
+            withContext(Dispatchers.IO) {
+                QuranMediaSaver.deleteTrackFile(appCtx, target)
+            }
+
+            prefsManager.removeFavorite(target.filePath)
+            prefsManager.clearTrackPosition(target.filePath)
+
+            var updatedListForCache: List<AudioTrack> = emptyList()
+            withContext(Dispatchers.Main.immediate) {
+                _uiState.update { s ->
+                    val oldIdx = s.tracks.indexOfFirst { it.id == target.id }
+                    val newList = s.tracks.filterNot { it.id == target.id }
+                    updatedListForCache = newList
+                    val newCats = ReciterCategorizer.categorize(newList)
+                    val validCatId = if (newCats.any { it.id == s.selectedCategoryId }) {
+                        s.selectedCategoryId
+                    } else {
+                        ReciterCategorizer.ALL_CATEGORY_ID
+                    }
+
+                    val nextTrack = if (wasCurrent) {
+                        newList.getOrNull(oldIdx.coerceAtMost((newList.size - 1).coerceAtLeast(0)))
+                    } else {
+                        s.currentTrack
+                    }
+                    val nextIndex = nextTrack?.let { c -> newList.indexOfFirst { it.id == c.id } } ?: -1
+                    val nextPos = if (wasCurrent && nextTrack != null) {
+                        val saved = prefsManager.getTrackPosition(nextTrack.filePath)
+                        if (nextTrack.durationMs > 0L && saved >= nextTrack.durationMs - 2500L) 0L else saved
+                    } else if (wasCurrent) {
+                        0L
+                    } else {
+                        s.currentPositionMs
+                    }
+                    val nextDur = if (wasCurrent) (nextTrack?.durationMs ?: 0L) else s.durationMs
+                    val nextProg = if (nextDur > 0L) (nextPos.toFloat() / nextDur).coerceIn(0f, 1f) else 0f
+
+                    s.copy(
+                        tracks = newList,
+                        categories = newCats,
+                        selectedCategoryId = validCatId,
+                        currentTrack = nextTrack,
+                        currentTrackIndex = nextIndex,
+                        isPlaying = if (wasCurrent) false else s.isPlaying,
+                        isBuffering = if (wasCurrent) false else s.isBuffering,
+                        currentPositionMs = nextPos,
+                        durationMs = nextDur,
+                        progress = nextProg,
+                        favorites = prefsManager.getFavorites()
+                    )
+                }
+            }
+
+            QuranScanner.saveLibraryCache(appCtx, updatedListForCache)
+
+            val shortTitle = abbreviateName(target.title)
+            withContext(Dispatchers.Main.immediate) {
+                showTransientNotice("تم الحذف: $shortTitle", NoticeType.DELETE, durationMs = 2600L)
+            }
+            Pair(true, "تم حذف التلاوة بنجاح")
+        } catch (e: Exception) {
+            val err = e.message ?: "تعذر حذف التلاوة"
+            withContext(Dispatchers.Main.immediate) {
+                showTransientNotice(err, NoticeType.ERROR, durationMs = 3000L)
+            }
+            Pair(false, err)
         }
     }
 
     private fun handleTrackCompleted() {
         val state = _uiState.value
+        val completedTrack = state.currentTrack
+        if (completedTrack != null && completedTrack.filePath.isNotBlank()) {
+            prefsManager.clearTrackPosition(completedTrack.filePath)
+        }
+
+        // End-of-Current-Surah Sleep Timer takes precedence over repeat modes
+        if (state.sleepUntilEndOfTrack) {
+            player.pauseImmediately()
+            stopProgressTracker()
+            QuranAudioService.stopService(getApplication())
+            _uiState.update {
+                it.copy(
+                    isPlaying = false,
+                    currentPositionMs = 0L,
+                    progress = 0f,
+                    sleepTimerMinutes = null,
+                    sleepTimerRemainingSeconds = 0,
+                    sleepUntilEndOfTrack = false
+                )
+            }
+            showTransientNotice("اكتملت السورة — تم الإيقاف", NoticeType.TIMER, durationMs = 2800L)
+            return
+        }
+
         when (state.repeatMode) {
             RepeatMode.ONE -> {
-                state.currentTrack?.let { selectAndPlayTrack(it) }
+                completedTrack?.let { selectAndPlayTrack(it) }
             }
             RepeatMode.ALL -> {
                 playNext()
@@ -558,6 +924,7 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         )
                     }
                     stopProgressTracker()
+                    QuranAudioService.updateService(getApplication(), completedTrack, false)
                 }
             }
         }
@@ -712,16 +1079,18 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     uri = savedResult.uri,
                     durationMs = durationMs,
                     sizeBytes = savedResult.sizeBytes,
-                    isSample = false,
+                    lastModifiedMs = System.currentTimeMillis(),
                     reciterName = reciterName
                 )
 
+                var updatedSavedList: List<AudioTrack> = emptyList()
                 _uiState.update { state ->
                     val filtered = state.tracks.filter {
                         it.filePath != savedResult.filePath &&
                             (!savedResult.savedPermanently || !it.fileName.equals(displayFileName, ignoreCase = true))
                     }
                     val updatedTracks = listOf(castedTrack) + filtered
+                    updatedSavedList = updatedTracks
                     val updatedCategories = ReciterCategorizer.categorize(updatedTracks)
                     val validCatId = if (updatedCategories.any { it.id == state.selectedCategoryId }) {
                         state.selectedCategoryId
@@ -740,20 +1109,25 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
 
+                if (savedResult.savedPermanently && updatedSavedList.isNotEmpty()) {
+                    QuranScanner.saveLibraryCache(appCtx, updatedSavedList)
+                }
+
                 if (playNow) {
                     selectAndPlayTrack(castedTrack)
                 }
 
+                val shortCastName = abbreviateName(displayFileName.substringBeforeLast('.', displayFileName))
                 if (!savedResult.warningMessage.isNullOrBlank()) {
-                    _uiState.update { it.copy(errorMessage = savedResult.warningMessage) }
+                    showTransientNotice(savedResult.warningMessage, NoticeType.WARNING, durationMs = 3000L)
                 } else if (savedResult.savedPermanently) {
-                    showTransientNotice("تم حفظ «$displayFileName» في ${savedResult.folderLabel}")
+                    showTransientNotice("حُفظت: $shortCastName", NoticeType.SUCCESS, durationMs = 2600L)
                 } else {
-                    showTransientNotice("تم استلام «$displayFileName» للتشغيل المؤقت", durationMs = 3200L)
+                    showTransientNotice("بث مؤقت: $shortCastName", NoticeType.INFO, durationMs = 2600L)
                 }
             } catch (e: Exception) {
                 Log.e("QuranPlayerViewModel", "Failed to play casted audio", e)
-                _uiState.update { it.copy(errorMessage = "تعذر تشغيل التلاوة المرسلة من الهاتف: ${e.message}") }
+                showTransientNotice("تعذر تشغيل التلاوة المرسلة", NoticeType.ERROR, durationMs = 3000L)
             }
         }
     }
@@ -804,6 +1178,8 @@ class QuranPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun releasePlayer() {
+        saveBookmark()
+        sleepTimerJob?.cancel()
         stopProgressTracker()
         timeSyncJob?.cancel()
         localServer?.stop()

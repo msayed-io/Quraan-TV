@@ -63,7 +63,6 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import androidx.compose.ui.graphics.asImageBitmap
 import com.example.player.QrCodeGenerator
-import com.example.ui.components.AppleFloatingCapsule
 import com.example.ui.components.FocusableCapsuleButton
 import com.example.ui.components.PlayerControlPanel
 import com.example.ui.components.TrackCapsuleItem
@@ -76,7 +75,6 @@ import com.example.ui.theme.AppleTextPrimary
 import com.example.ui.theme.AppleTextSecondary
 import com.example.viewmodel.QuranPlayerViewModel
 
-import android.app.Activity
 import android.view.KeyEvent
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -93,17 +91,35 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
+import com.example.data.AudioTrack
 import com.example.data.ReciterCategorizer
 import com.example.ui.components.AmbientScreensaver
 import com.example.ui.components.ProgressiveBlurEdge
 import com.example.ui.components.ProgressiveTopBlur
 import com.example.ui.components.TimeSettingsDialog
 import com.example.ui.components.specularRim
+import com.example.viewmodel.AppNotice
+import com.example.viewmodel.NoticeType
 import com.example.viewmodel.ViewMode
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -126,6 +142,14 @@ fun QuranTvMainScreen(
 
     var lastInteractionTime by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var isSplashVisible by remember { mutableStateOf(true) }
+    var trackPendingRename by remember { mutableStateOf<AudioTrack?>(null) }
+    var trackPendingDelete by remember { mutableStateOf<AudioTrack?>(null) }
+    var retainedNotice by remember { mutableStateOf<AppNotice?>(null) }
+    LaunchedEffect(uiState.topNotice) {
+        if (uiState.topNotice != null) {
+            retainedNotice = uiState.topNotice
+        }
+    }
 
     // Permission launcher for Storage (includes WRITE_EXTERNAL_STORAGE on Android 9 TV for Download/Quran TV saving)
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -165,8 +189,8 @@ fun QuranTvMainScreen(
 
         viewModel.onPermissionResult(isReadGranted)
 
-        // Show welcome screen cleanly first for 2.5 seconds without system dialogs interrupting
-        delay(2500L)
+        // Brief non-blocking welcome reveal so cached library renders immediately
+        delay(400L)
         isSplashVisible = false
 
         // Request storage permission AFTER the splash screen fades out if not already granted
@@ -348,7 +372,9 @@ fun QuranTvMainScreen(
                                         index = index,
                                         isFavorite = uiState.favorites.contains(track.filePath),
                                         onClick = { viewModel.selectAndPlayTrack(track) },
-                                        onToggleFavorite = { viewModel.toggleFavorite(track) }
+                                        onToggleFavorite = { viewModel.toggleFavorite(track) },
+                                        onRename = { trackPendingRename = track },
+                                        onDelete = { trackPendingDelete = track }
                                     )
                                 }
                             }
@@ -589,9 +615,7 @@ fun QuranTvMainScreen(
                         onShowTimeDialog = { viewModel.toggleTimeDialog(true) },
                         onShowScreensaver = { viewModel.setScreensaverActive(true) },
                         onSetSleepTimer = { mins ->
-                            viewModel.setSleepTimer(mins) {
-                                (context as? Activity)?.finish()
-                            }
+                            viewModel.setSleepTimer(mins)
                         },
                         playPauseFocusRequester = playPauseFocusRequester,
                         modifier = Modifier
@@ -649,90 +673,21 @@ fun QuranTvMainScreen(
                         }
                     }
                 }
+            }
 
-                // Non-blocking Notice Banner (Saved to Download/Quran TV / Cast Received)
-                AnimatedVisibility(
-                    visible = uiState.noticeMessage != null,
-                    enter = fadeIn(),
-                    exit = fadeOut()
-                ) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF30D158).copy(alpha = 0.14f))
-                            .border(BorderStroke(1.dp, Color(0xFF30D158).copy(alpha = 0.45f)), RoundedCornerShape(14.dp))
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = uiState.noticeMessage ?: "",
-                                color = AppleTextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f),
-                                style = androidx.compose.ui.text.TextStyle(textDirection = TextDirection.ContentOrRtl)
-                            )
-                            IconButton(
-                                onClick = { viewModel.clearNoticeMessage() },
-                                modifier = Modifier.size(24.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "إغلاق التنبيه",
-                                    tint = AppleTextSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Error Message Bar
-                AnimatedVisibility(
-                    visible = uiState.errorMessage != null,
-                    enter = fadeIn(),
-                    exit = fadeOut()
-                ) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(AppleTertiaryBackground)
-                            .border(BorderStroke(1.dp, AppleSeparator), RoundedCornerShape(14.dp))
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = uiState.errorMessage ?: "",
-                                color = AppleTextPrimary,
-                                fontSize = 12.sp,
-                                modifier = Modifier.weight(1f),
-                                style = androidx.compose.ui.text.TextStyle(textDirection = TextDirection.ContentOrRtl)
-                            )
-                            IconButton(
-                                onClick = { viewModel.clearErrorMessage() },
-                                modifier = Modifier.size(24.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Dismiss",
-                                    tint = AppleTextSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    }
+            // Compact Floating Top Notification Capsule (2.5s auto-dismiss, semantic colors)
+            AnimatedVisibility(
+                visible = uiState.topNotice != null,
+                enter = fadeIn(tween(180)) + slideInVertically(tween(260)) { -it - 24 },
+                exit = fadeOut(tween(200)) + slideOutVertically(tween(220)) { -it - 24 },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(60f)
+                    .padding(top = 6.dp)
+            ) {
+                val activeNotice = uiState.topNotice ?: retainedNotice
+                if (activeNotice != null) {
+                    TopFloatingNotificationPill(notice = activeNotice)
                 }
             }
 
@@ -894,11 +849,37 @@ fun QuranTvMainScreen(
                 )
             }
 
+            // Track Rename Dialog Overlay (Matching TV Apple Dark Dialogs)
+            val renameTarget = trackPendingRename
+            if (renameTarget != null) {
+                TvRenameTrackDialog(
+                    track = renameTarget,
+                    onConfirm = { newTitle, newReciter ->
+                        trackPendingRename = null
+                        viewModel.renameTrack(renameTarget, newTitle, newReciter)
+                    },
+                    onDismiss = { trackPendingRename = null }
+                )
+            }
+
+            // Track Delete Confirmation Dialog Overlay
+            val deleteTarget = trackPendingDelete
+            if (deleteTarget != null) {
+                TvDeleteTrackDialog(
+                    track = deleteTarget,
+                    onConfirm = {
+                        trackPendingDelete = null
+                        viewModel.deleteTrack(deleteTarget)
+                    },
+                    onDismiss = { trackPendingDelete = null }
+                )
+            }
+
             // Welcome Splash Screen Overlay (Guaranteed high-res image display)
             AnimatedVisibility(
                 visible = isSplashVisible,
-                enter = fadeIn(animationSpec = tween(300)),
-                exit = fadeOut(animationSpec = tween(800))
+                enter = fadeIn(animationSpec = tween(0)),
+                exit = fadeOut(animationSpec = tween(250))
             ) {
                 Box(
                     modifier = Modifier
@@ -911,6 +892,322 @@ fun QuranTvMainScreen(
                         contentDescription = "QURAN TV Welcome Screen",
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Fit
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopFloatingNotificationPill(notice: AppNotice) {
+    val (bgColor, accentColor, iconVec) = when (notice.type) {
+        NoticeType.SUCCESS -> Triple(Color(0xFF15291C).copy(alpha = 0.94f), Color(0xFF30D158), Icons.Default.CheckCircle)
+        NoticeType.RENAME -> Triple(Color(0xFF15291C).copy(alpha = 0.94f), Color(0xFF30D158), Icons.Default.Edit)
+        NoticeType.DELETE -> Triple(Color(0xFF2D1414).copy(alpha = 0.94f), Color(0xFFFF453A), Icons.Default.Delete)
+        NoticeType.ERROR -> Triple(Color(0xFF2D1414).copy(alpha = 0.94f), Color(0xFFFF453A), Icons.Default.ErrorOutline)
+        NoticeType.WARNING -> Triple(Color(0xFF2E2212).copy(alpha = 0.94f), Color(0xFFFF9F0A), Icons.Default.WarningAmber)
+        NoticeType.TIMER -> Triple(Color(0xFF2D2314).copy(alpha = 0.94f), Color(0xFFFF9F0A), Icons.Default.Timer)
+        NoticeType.NIGHT -> Triple(Color(0xFF142133).copy(alpha = 0.94f), Color(0xFF0A84FF), Icons.Default.Bedtime)
+        NoticeType.INFO -> Triple(Color(0xFF1B2330).copy(alpha = 0.94f), Color(0xFF0A84FF), Icons.Default.Info)
+    }
+
+    Box(
+        modifier = Modifier
+            .wrapContentWidth()
+            .widthIn(min = 120.dp, max = 380.dp)
+            .clip(RoundedCornerShape(50))
+            .background(bgColor)
+            .specularRim(cornerRadius = 50.dp, isCircular = false)
+            .padding(horizontal = 16.dp, vertical = 9.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = iconVec,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = notice.message,
+                color = AppleTextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = androidx.compose.ui.text.TextStyle(textDirection = TextDirection.ContentOrRtl)
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvRenameTrackDialog(
+    track: AudioTrack,
+    onConfirm: (String, String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val initialReciter = track.reciterName.takeIf { it.isNotBlank() && it != "أخرى" }.orEmpty()
+    val initialTitle = remember(track.id) {
+        val raw = track.title
+        if (initialReciter.isNotBlank() && raw.startsWith(initialReciter)) {
+            raw.removePrefix(initialReciter).trimStart(' ', '-', '–', '—', '_', '|', '.', ':').ifBlank { raw }
+        } else {
+            raw
+        }
+    }
+
+    var titleText by remember(track.id) { mutableStateOf(initialTitle) }
+    var reciterText by remember(track.id) { mutableStateOf(initialReciter) }
+    val titleFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(track.id) {
+        try {
+            titleFocusRequester.requestFocus()
+        } catch (_: Exception) {
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(70f)
+            .background(Color.Black.copy(alpha = 0.82f))
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .width(420.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(AppleSecondaryBackground)
+                .border(BorderStroke(1.dp, AppleSeparator), RoundedCornerShape(24.dp))
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "إعادة التسمية",
+                color = AppleTextPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            TvModalTextField(
+                label = "اسم السورة / التلاوة",
+                value = titleText,
+                onValueChange = { titleText = it },
+                placeholder = "اكتب اسم السورة",
+                focusRequester = titleFocusRequester
+            )
+
+            TvModalTextField(
+                label = "اسم القارئ (اختياري)",
+                value = reciterText,
+                onValueChange = { reciterText = it },
+                placeholder = "اكتب اسم القارئ"
+            )
+
+            Spacer(modifier = Modifier.height(2.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                FocusableCapsuleButton(
+                    onClick = onDismiss,
+                    label = "إلغاء",
+                    buttonSize = 42.dp,
+                    shape = RoundedCornerShape(21.dp),
+                    testTag = "btn_tv_rename_cancel",
+                    modifier = Modifier.weight(1f)
+                )
+                FocusableCapsuleButton(
+                    onClick = {
+                        if (titleText.isNotBlank() || reciterText.isNotBlank()) {
+                            onConfirm(titleText.trim(), reciterText.trim().ifBlank { null })
+                        }
+                    },
+                    label = "حفظ التعديل",
+                    isPrimary = true,
+                    buttonSize = 42.dp,
+                    shape = RoundedCornerShape(21.dp),
+                    testTag = "btn_tv_rename_save",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvModalTextField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    focusRequester: FocusRequester? = null
+) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(
+            text = label,
+            color = AppleTextSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(46.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(AppleTertiaryBackground)
+                .border(
+                    BorderStroke(
+                        width = if (isFocused) 1.6.dp else 0.8.dp,
+                        color = if (isFocused) Color(0xFF0A84FF) else AppleSubtleBorder
+                    ),
+                    RoundedCornerShape(14.dp)
+                )
+                .padding(horizontal = 14.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(
+                    color = AppleTextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    textDirection = TextDirection.ContentOrRtl
+                ),
+                cursorBrush = SolidColor(AppleTextPrimary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { isFocused = it.isFocused }
+                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+                decorationBox = { innerTextField ->
+                    if (value.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            color = AppleTextSecondary.copy(alpha = 0.65f),
+                            fontSize = 13.sp
+                        )
+                    }
+                    innerTextField()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvDeleteTrackDialog(
+    track: AudioTrack,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val cancelFocus = remember { FocusRequester() }
+
+    LaunchedEffect(track.id) {
+        try {
+            cancelFocus.requestFocus()
+        } catch (_: Exception) {
+        }
+    }
+
+    val shortTitle = if (track.title.length <= 28) track.title else track.title.take(27) + "…"
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(70f)
+            .background(Color.Black.copy(alpha = 0.82f))
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .width(400.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(AppleSecondaryBackground)
+                .border(BorderStroke(1.dp, AppleSeparator), RoundedCornerShape(24.dp))
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "حذف التلاوة",
+                color = AppleTextPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            Text(
+                text = "هل تريد حذف «$shortTitle» نهائيًا من التلفاز؟",
+                color = AppleTextSecondary,
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+                style = androidx.compose.ui.text.TextStyle(textDirection = TextDirection.ContentOrRtl)
+            )
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                FocusableCapsuleButton(
+                    onClick = onDismiss,
+                    label = "إلغاء",
+                    buttonSize = 42.dp,
+                    shape = RoundedCornerShape(21.dp),
+                    focusRequester = cancelFocus,
+                    testTag = "btn_tv_delete_cancel",
+                    modifier = Modifier.weight(1f)
+                )
+
+                var isDelFocused by remember { mutableStateOf(false) }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(21.dp))
+                        .background(if (isDelFocused) Color(0xFFFF6961) else Color(0xFFFF453A))
+                        .specularRim(cornerRadius = 21.dp, isCircular = false)
+                        .onFocusChanged { isDelFocused = it.isFocused }
+                        .focusable()
+                        .onKeyEvent { ke ->
+                            val ne = ke.nativeKeyEvent
+                            if (ne.action == KeyEvent.ACTION_DOWN &&
+                                (ne.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                                    ne.keyCode == KeyEvent.KEYCODE_ENTER ||
+                                    ne.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER ||
+                                    ne.keyCode == KeyEvent.KEYCODE_BUTTON_A)
+                            ) {
+                                onConfirm()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        .clickable(onClick = onConfirm),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "حذف",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }

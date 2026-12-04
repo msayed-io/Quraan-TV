@@ -63,9 +63,17 @@ import com.example.ui.theme.AppleTextPrimary
 import com.example.ui.theme.AppleTextSecondary
 import com.example.ui.theme.AppleTextTertiary
 
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.window.PopupProperties
 
 /**
  * Apple Fluid Interactive Track Capsule Item
@@ -84,11 +92,14 @@ fun TrackCapsuleItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     isFavorite: Boolean = false,
-    onToggleFavorite: (() -> Unit)? = null
+    onToggleFavorite: (() -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
+    var showTrackMenu by remember { mutableStateOf(false) }
 
     // 1. Elastic Pinch / Physical Spring Scale Animation for TV
     val targetScale = when {
@@ -162,6 +173,10 @@ fun TrackCapsuleItem(
                             } else {
                                 false
                             }
+                        }
+                        KeyEvent.KEYCODE_MENU -> {
+                            showTrackMenu = true
+                            true
                         }
                         else -> false
                     }
@@ -258,17 +273,17 @@ fun TrackCapsuleItem(
                 )
             }
 
-            // Favorite Icon & Duration Badge
+            // Favorite Icon, Duration Badge & 3-Dot Track Menu
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (isFavorite) {
                     Icon(
                         imageVector = Icons.Default.Favorite,
                         contentDescription = "المفضلة",
                         tint = Color(0xFFFF3B30),
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
 
@@ -280,8 +295,156 @@ fun TrackCapsuleItem(
                         fontWeight = FontWeight.Medium
                     )
                 }
+
+                if (onRename != null || onDelete != null) {
+                    Box {
+                        var isMoreFocused by remember { mutableStateOf(false) }
+                        Box(
+                            modifier = Modifier
+                                .testTag("track_more_${track.id}")
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        showTrackMenu -> Color.White.copy(alpha = 0.22f)
+                                        isMoreFocused -> Color.White.copy(alpha = 0.18f)
+                                        else -> Color.Transparent
+                                    }
+                                )
+                                .onFocusChanged { isMoreFocused = it.isFocused }
+                                .focusable()
+                                .onKeyEvent { ke ->
+                                    val ne = ke.nativeKeyEvent
+                                    if (ne.action == KeyEvent.ACTION_DOWN &&
+                                        (ne.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                                            ne.keyCode == KeyEvent.KEYCODE_ENTER ||
+                                            ne.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER ||
+                                            ne.keyCode == KeyEvent.KEYCODE_BUTTON_A)
+                                    ) {
+                                        showTrackMenu = true
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                .clickable { showTrackMenu = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "خيارات التلاوة",
+                                tint = if (isMoreFocused || showTrackMenu) AppleTextPrimary else AppleTextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = showTrackMenu,
+                            onDismissRequest = { showTrackMenu = false },
+                            shape = RoundedCornerShape(14.dp),
+                            containerColor = Color(0xFF1C1C1E),
+                            border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.08f)),
+                            tonalElevation = 0.dp,
+                            shadowElevation = 16.dp,
+                            modifier = Modifier
+                                .width(196.dp)
+                                .padding(2.dp),
+                            properties = PopupProperties(focusable = true)
+                        ) {
+                            if (onRename != null) {
+                                TrackMenuOptionItem(
+                                    label = "إعادة التسمية",
+                                    icon = Icons.Default.Edit,
+                                    onClick = {
+                                        showTrackMenu = false
+                                        onRename()
+                                    }
+                                )
+                            }
+                            if (onRename != null && onDelete != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .defaultMinSize(minHeight = 0.5.dp)
+                                        .size(height = 0.5.dp, width = 172.dp)
+                                )
+                            }
+                            if (onDelete != null) {
+                                TrackMenuOptionItem(
+                                    label = "حذف التلاوة",
+                                    icon = Icons.Default.Delete,
+                                    isDanger = true,
+                                    onClick = {
+                                        showTrackMenu = false
+                                        onDelete()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun TrackMenuOptionItem(
+    label: String,
+    icon: ImageVector,
+    isDanger: Boolean = false,
+    onClick: () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val tint = if (isDanger) Color(0xFFFF453A) else AppleTextPrimary
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 44.dp)
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isFocused) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+            .onFocusChanged { isFocused = it.isFocused }
+            .focusable()
+            .onKeyEvent { ke ->
+                val ne = ke.nativeKeyEvent
+                if (ne.action == KeyEvent.ACTION_DOWN &&
+                    (ne.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                        ne.keyCode == KeyEvent.KEYCODE_ENTER ||
+                        ne.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER ||
+                        ne.keyCode == KeyEvent.KEYCODE_BUTTON_A)
+                ) {
+                    onClick()
+                    true
+                } else {
+                    false
+                }
+            }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 13.sp,
+            fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Start,
+            modifier = Modifier.weight(1f),
+            style = androidx.compose.ui.text.TextStyle(textDirection = TextDirection.ContentOrRtl)
+        )
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (isDanger) Color(0xFFFF453A) else if (isFocused) AppleTextPrimary else AppleTextSecondary,
+            modifier = Modifier.size(18.dp)
+        )
     }
 }
 

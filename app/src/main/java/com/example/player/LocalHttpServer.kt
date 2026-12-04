@@ -42,6 +42,8 @@ class LocalHttpServer(
     private val onPlayCustomAudio: (SavedAudioResult, Boolean) -> Unit = { _, _ -> },
     private val onSyncTime: (Long, String?) -> Unit = { _, _ -> },
     private val onSeekMs: (Long) -> Unit = {},
+    private val onRenameTrack: (String, String, String?) -> Pair<Boolean, String> = { _, _, _ -> Pair(false, "") },
+    private val onDeleteTrack: (String) -> Pair<Boolean, String> = { Pair(false, "") },
     private val getCurrentState: () -> QuranPlayerUiState
 ) {
     private var serverSocket: ServerSocket? = null
@@ -51,6 +53,15 @@ class LocalHttpServer(
 
     companion object {
         private const val TAG = "LocalHttpServer"
+
+        internal fun parseTimerMinutesParam(rawValue: String?): Int? {
+            val trimmed = rawValue?.trim() ?: return null
+            return when {
+                trimmed.isEmpty() || trimmed == "null" || trimmed == "off" || trimmed == "0" -> null
+                trimmed == "end" || trimmed == "-1" -> -1
+                else -> trimmed.toIntOrNull()?.takeIf { it > 0 }
+            }
+        }
 
         /**
          * Returns the local IPv4 address of the device on the Wi-Fi/Ethernet network.
@@ -189,7 +200,10 @@ h1{margin:0 6px 20px;font-size:17px;line-height:1.5;font-weight:600;text-align:c
 .row .tx{flex:1;min-width:0}
 .row b{display:block;font-size:16px;font-weight:600;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .row small{display:block;font-size:12.5px;color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.star{width:40px;height:40px;border:0;border-radius:50%;background:none;display:grid;place-items:center;color:var(--tx2);cursor:pointer;flex:none}
+.acts{display:flex;align-items:center;gap:2px;flex:none}
+.star,.more{width:38px;height:38px;border:0;border-radius:50%;background:none;display:grid;place-items:center;color:var(--tx2);cursor:pointer;flex:none;transition:background .18s,transform .18s}
+.more:hover,.star:hover{background:rgba(255,255,255,.08)}
+.more:active,.star:active{transform:scale(.9);background:rgba(255,255,255,.14)}
 .star.f{color:#ffd60a}.star.f svg{fill:currentColor}
 .eq{display:flex;gap:2px;align-items:flex-end;height:14px;justify-content:center}
 .eq i{width:3px;height:100%;border-radius:2px;background:var(--ok);transform-origin:bottom;animation:eq .9s ease-in-out infinite alternate}
@@ -206,11 +220,38 @@ h1{margin:0 6px 20px;font-size:17px;line-height:1.5;font-weight:600;text-align:c
 .mi span{flex:1;display:grid}.mi b{font-weight:500;font-size:16px}.mi small{font-size:12px;color:var(--tx2)}
 .mi .ck{width:18px;height:18px;color:var(--ac);stroke-width:2.4}
 .mi.acc{color:var(--ac)}
+.mi.bad{color:var(--bad)}
 .menu hr{border:0;height:.5px;margin:6px 12px;background:rgba(255,255,255,.16)}
 .mf{margin:2px 12px 6px;font-size:12px;line-height:1.6;color:var(--tx2)}
 
-.toast{position:fixed;inset-inline:0;margin-inline:auto;width:max-content;max-width:calc(100vw - 32px);bottom:calc(env(safe-area-inset-bottom,0px) + 22px);z-index:60;cursor:default;opacity:0;pointer-events:none;transform:translateY(14px) scale(.96);background:rgba(58,58,60,.85)}
+/* نوافذ التأكيد وإعادة التسمية: نفس تصميم القوائم المنسدلة تماماً */
+.modal-bd{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:20px;background:rgba(0,0,0,.56);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);opacity:0;transition:opacity .22s}
+.modal-bd[hidden]{display:none}
+.modal-bd.open{opacity:1}
+.modal{width:100%;max-width:360px;padding:20px;border-radius:26px;background:rgba(38,38,40,.92);-webkit-backdrop-filter:blur(48px) saturate(1.8);backdrop-filter:blur(48px) saturate(1.8);box-shadow:0 24px 64px rgba(0,0,0,.72),0 2px 10px rgba(0,0,0,.45);transform:scale(.9);transition:transform .34s cubic-bezier(.2,1.25,.35,1)}
+.modal-bd.open .modal{transform:none}
+.modal h2{margin:0 0 6px;font-size:17px;font-weight:700;text-align:center}
+.modal p{margin:0 0 16px;font-size:13.5px;line-height:1.55;color:var(--tx2);text-align:center}
+.modal .fields{display:grid;gap:10px;margin-bottom:18px}
+.modal .fld{display:grid;gap:4px}
+.modal .fld span{font-size:12px;color:var(--tx2);padding-inline:4px}
+.modal .fld input{width:100%;height:46px;padding:0 14px;border:1px solid rgba(255,255,255,.12);border-radius:15px;background:rgba(120,120,128,.2);font-size:15px;outline:0;transition:border-color .18s,background .18s}
+.modal .fld input:focus{border-color:var(--ac);background:rgba(120,120,128,.28)}
+.modal .m-acts{display:flex;gap:10px}
+.modal .m-acts .cap{flex:1;height:46px;border-radius:23px;justify-content:center}
+.glass.danger{background:var(--bad);color:#fff}
+
+/* كبسولة الإشعارات العلوية المدمجة */
+.toast{position:fixed;inset-inline:0;margin-inline:auto;top:calc(env(safe-area-inset-top,0px) + 12px);bottom:auto;width:max-content;max-width:min(320px,calc(100vw - 44px));height:38px;padding:0 14px;border-radius:999px;font-size:13px;font-weight:600;z-index:95;cursor:default;opacity:0;pointer-events:none;transform:translateY(-18px) scale(.92);background:rgba(38,38,40,.9);-webkit-backdrop-filter:blur(32px) saturate(1.8);backdrop-filter:blur(32px) saturate(1.8);box-shadow:0 12px 32px rgba(0,0,0,.55);transition:transform .36s cubic-bezier(.2,1.25,.35,1),opacity .2s,background .2s}
 .toast.show{opacity:1;transform:none}
+.toast i{width:8px;height:8px;border-radius:50%;flex:none;background:var(--ac);box-shadow:0 0 0 3px rgba(10,132,255,.22)}
+.toast span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.toast[data-kind=ok]{background:rgba(28,54,36,.92)}
+.toast[data-kind=ok] i{background:var(--ok);box-shadow:0 0 0 3px rgba(48,209,88,.24)}
+.toast[data-kind=bad]{background:rgba(62,28,28,.92)}
+.toast[data-kind=bad] i{background:var(--bad);box-shadow:0 0 0 3px rgba(255,69,58,.24)}
+.toast[data-kind=warn]{background:rgba(60,44,22,.92)}
+.toast[data-kind=warn] i{background:#ff9f0a;box-shadow:0 0 0 3px rgba(255,159,10,.24)}
 
 /* === الحافة اللامعة: القواعد الثلاث حرفيًا من المواصفة 4.3 === */
 [data-qf-rim] > .qf-specular-rim{display:block;position:absolute;inset:0;width:100%;height:100%;border:0;padding:0;margin:0;border-radius:0;pointer-events:none;z-index:3;background:none;opacity:calc(clamp(0,var(--rim,1),1) * var(--qf-rim-layer,1) * var(--qf-rim-accessibility,1))}
@@ -219,7 +260,7 @@ h1{margin:0 6px 20px;font-size:17px;line-height:1.5;font-weight:600;text-align:c
  :root{--qf-rim-accessibility:.5}
  .glass[data-qf-rim]{background:var(--solid);-webkit-backdrop-filter:none;backdrop-filter:none}
  .glass.tinted[data-qf-rim]{background:var(--tint);color:var(--on-accent)}
- .menu{background:var(--solid);-webkit-backdrop-filter:none;backdrop-filter:none}
+ .menu,.modal{background:var(--solid);-webkit-backdrop-filter:none;backdrop-filter:none}
 }
 @media (prefers-reduced-motion:reduce){*{transition-duration:.01ms!important;animation:none!important}}
 </style>
@@ -248,6 +289,9 @@ h1{margin:0 6px 20px;font-size:17px;line-height:1.5;font-weight:600;text-align:c
 <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9 6.8 19.7l1-5.9L3.5 9.7l5.9-.8z"/></symbol>
 <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
 <symbol id="i-ud" viewBox="0 0 24 24"><path d="M8 10l4-4 4 4M8 14l4 4 4-4"/></symbol>
+<symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5.5" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="18.5" r="1.6" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4.5A1.5 1.5 0 0 1 9.5 3h5A1.5 1.5 0 0 1 16 4.5V6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></symbol>
 </defs></svg>
 
 <div class="progressive-blur progressive-blur-top" aria-hidden="true"><i></i><i></i></div>
@@ -290,7 +334,8 @@ h1{margin:0 6px 20px;font-size:17px;line-height:1.5;font-weight:600;text-align:c
 </main>
 
 <input type="file" id="files" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac" multiple hidden>
-<div class="glass cap toast" id="toast" role="status" aria-live="polite"></div>
+<div class="glass cap toast" id="toast" role="status" aria-live="polite" data-kind="info"><i></i><span id="toastTx"></span></div>
+<div class="modal-bd" id="modalBd" hidden><div class="modal" id="modal" role="dialog" aria-modal="true"></div></div>
 
 <script>
 /* ===== الحافة اللامعة (rim): نسخة JS حرفية من specular-rim.ts + rim.ts بلا أي تغيير في الثوابت ===== */
@@ -461,7 +506,8 @@ const fmt=s=>{const n=Math.max(0,Math.floor(s||0));const h=Math.floor(n/3600),m=
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
 const icon=(n,c='')=>`<svg class="i ${'$'}{c}"><use href="#i-${'$'}{n}"/></svg>`;
 const setUse=(b,n)=>b.querySelector('use').setAttribute('href','#i-'+n);
-let tt;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('show'),2400);}
+let tt;function toast(m,kind='info'){const t=$('#toast'),tx=$('#toastTx');if(!t||!tx)return;t.dataset.kind=kind||'info';tx.textContent=m;t.classList.add('show');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('show'),2500);}
+const shortTxt=(s,n=18)=>{const c=String(s||'').trim();return c.length<=n?c:c.slice(0,n-1).trimEnd()+'…';};
 function flag(el,on){el.classList.toggle('on',!!on);el.setAttribute('aria-pressed',!!on);}
 function setOnline(on){const s=$('#status');s.dataset.state=on?'on':'off';const t=on?'متصل بالتلفاز':'غير متصل';s.setAttribute('aria-label',t);s.title=t;}
 function fmtBytes(b){if(!(b>0))return 'غير متاح';const gb=b/(1024*1024*1024);return gb>=1?gb.toFixed(1)+' GB':Math.max(1,Math.round(b/(1024*1024)))+' MB';}
@@ -551,10 +597,10 @@ $('#repeat').onclick=async()=>{
   }
   renderPlaybackButtons();
   emit('repeat',S.rep);
-  toast(S.repMode==='ONE'?'تكرار السورة الحالية':S.repMode==='ALL'?'تكرار القائمة':'تم إيقاف التكرار');
+  toast(S.repMode==='ONE'?'تكرار السورة الحالية':S.repMode==='ALL'?'تكرار القائمة':'تم إيقاف التكرار','info');
 };
 $('#mute').onclick=()=>{lastVolAt=Date.now();S.mute=!S.mute;if(!S.mute&&S.vol===0)S.vol=70;renderVol();emit('mute',S.mute);cmd('toggle_mute').then(()=>setTimeout(pollStatus,180));};
-$('#night').onclick=()=>{lastToggleAt=Date.now();S.night=!S.night;renderPlaybackButtons();toast(S.night?'تم تفعيل نمط الاستماع الليلي':'تم إيقاف نمط الاستماع الليلي');emit('night',S.night);cmd('toggle_night').then(()=>setTimeout(pollStatus,180));};
+$('#night').onclick=()=>{lastToggleAt=Date.now();S.night=!S.night;renderPlaybackButtons();toast(S.night?'تفعيل الوضع الليلي':'إيقاف الوضع الليلي','info');emit('night',S.night);cmd('toggle_night').then(()=>setTimeout(pollStatus,180));};
 
 /* القوائم المنسدلة الفعلية: تنبثق من نقطة الزر بحركة نابضة */
 let M=null;
@@ -562,7 +608,7 @@ function closeMenu(){if(!M)return;const m=M;M=null;m.el.classList.remove('open')
 function menu(btn,items,foot,pick){
   if(M){const same=M.btn===btn;closeMenu();if(same)return;}
   const el=document.createElement('div');el.className='menu';el.setAttribute('role','menu');
-  el.innerHTML=items.map(x=>x.sep?'<hr>':`<button class="mi${'$'}{x.acc?' acc':''}" data-v="${'$'}{x.v}" role="${'$'}{x.c===undefined?'menuitem':'menuitemradio'}"${'$'}{x.c===undefined?'':` aria-checked="${'$'}{!!x.c}"`}>${'$'}{icon(x.i)}<span><b>${'$'}{x.t}</b>${'$'}{x.s?`<small>${'$'}{x.s}</small>`:''}</span>${'$'}{x.c?icon('check','ck'):''}</button>`).join('')+(foot?`<p class="mf">${'$'}{foot}</p>`:'');
+  el.innerHTML=items.map(x=>x.sep?'<hr>':`<button class="mi${'$'}{x.acc?' acc':''}${'$'}{x.bad?' bad':''}" data-v="${'$'}{x.v}" role="${'$'}{x.c===undefined?'menuitem':'menuitemradio'}"${'$'}{x.c===undefined?'':` aria-checked="${'$'}{!!x.c}"`}>${'$'}{icon(x.i)}<span><b>${'$'}{x.t}</b>${'$'}{x.s?`<small>${'$'}{x.s}</small>`:''}</span>${'$'}{x.c?icon('check','ck'):''}</button>`).join('')+(foot?`<p class="mf">${'$'}{foot}</p>`:'');
   document.body.append(el);
   const r=btn.getBoundingClientRect(),w=el.offsetWidth,h=el.offsetHeight,vw=innerWidth,vh=innerHeight;
   const left=Math.min(Math.max(12,r.right-w),vw-w-12);
@@ -575,15 +621,22 @@ function menu(btn,items,foot,pick){
   el.addEventListener('click',e=>{const b=e.target.closest('.mi');if(!b)return;closeMenu();pick(b.dataset.v);});
 }
 addEventListener('pointerdown',e=>{if(M&&!M.el.contains(e.target)&&!M.btn.contains(e.target))closeMenu();},true);
-addEventListener('keydown',e=>{if(e.key==='Escape'&&M){const b=M.btn;closeMenu();b.focus();}else if(M&&(e.key==='ArrowDown'||e.key==='ArrowUp')){e.preventDefault();const L=[...M.el.querySelectorAll('.mi')],i=L.indexOf(document.activeElement);L[(i+(e.key==='ArrowDown'?1:-1)+L.length)%L.length].focus();}});
+addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&!$('#modalBd').hidden){closeModal();return;}
+  if(e.key==='Escape'&&M){const b=M.btn;closeMenu();b.focus();}
+  else if(M&&(e.key==='ArrowDown'||e.key==='ArrowUp')){e.preventDefault();const L=[...M.el.querySelectorAll('.mi')],i=L.indexOf(document.activeElement);L[(i+(e.key==='ArrowDown'?1:-1)+L.length)%L.length].focus();}
+});
 addEventListener('resize',closeMenu);addEventListener('scroll',closeMenu,{passive:true});
 
 /* مؤقت النوم: قائمة اختيار منبثقة (Pop-Up) تعرض القيمة الحالية على الزر */
-const SL={off:['إيقاف المؤقت','مؤقت النوم'],15:['بعد 15 دقيقة','15 د'],30:['بعد 30 دقيقة','30 د'],45:['بعد 45 دقيقة','45 د'],60:['بعد ساعة','ساعة']};
+const SL={off:['إيقاف المؤقت','مؤقت النوم'],end:['عند نهاية السورة الحالية','نهاية السورة'],15:['بعد 15 دقيقة','15 د'],30:['بعد 30 دقيقة','30 د'],45:['بعد 45 دقيقة','45 د'],60:['بعد ساعة','ساعة']};
 function renderSleep(remainingSec){
   if(S.sleep==='off'){
     $('#sleepLbl').textContent=SL.off[1];
     $('#sleep').classList.remove('on');
+  }else if(S.sleep==='end'){
+    $('#sleepLbl').textContent=SL.end[1];
+    $('#sleep').classList.add('on');
   }else if(remainingSec>0){
     const minsLeft=Math.max(1,Math.ceil(remainingSec/60));
     $('#sleepLbl').textContent=minsLeft+' د';
@@ -595,12 +648,13 @@ function renderSleep(remainingSec){
 }
 $('#sleep').onclick=e=>menu(e.currentTarget,[
   {v:'off',t:SL.off[0],i:'xc',c:S.sleep==='off'},{sep:1},
+  {v:'end',t:SL.end[0],i:'timer',c:S.sleep==='end'},{sep:1},
   ...['15','30','45','60'].map(k=>({v:k,t:SL[k][0],i:'timer',c:S.sleep===k}))],'',v=>{
   lastToggleAt=Date.now();
   S.sleep=v;
-  renderSleep(v==='off'?0:+v*60);
-  toast(v==='off'?'تم إيقاف مؤقت النوم':'سيتوقف التشغيل '+SL[v][0]);
-  emit('sleep',v==='off'?0:+v);
+  renderSleep(v==='off'||v==='end'?0:+v*60);
+  toast(v==='off'?'تم إيقاف مؤقت النوم':(v==='end'?'الإيقاف بنهاية السورة':'المؤقت: '+SL[v][1]),'info');
+  emit('sleep',v==='off'?0:(v==='end'?-1:+v));
   cmd('set_timer',{mins:v==='off'?'null':v}).then(()=>setTimeout(pollStatus,200));
 });
 
@@ -613,7 +667,7 @@ $('#send').onclick=e=>menu(e.currentTarget,[
   if(v==='files'){$('#files').click();return;}
   S.mode=v;
   try{localStorage.setItem('qtv_cast_mode',v);}catch(_){}
-  toast(v==='save'?'سيتم الحفظ في Download/Quran TV':'تشغيل مؤقت دون حفظ');
+  toast(v==='save'?'الحفظ في Download/Quran TV':'تشغيل مؤقت دون حفظ','info');
   emit('upload-mode',v);
 });
 
@@ -626,7 +680,7 @@ function sendSingleFile(file,playNow,idx,total){
     xhr.upload.onprogress=ev=>{
       if(ev.lengthComputable&&ev.total>0){
         const pct=Math.min(100,Math.round((ev.loaded/ev.total)*100));
-        toast(total>1?('جاري الإرسال ('+(idx+1)+'/'+total+') — '+pct+'%'):('جاري الإرسال إلى التلفاز — '+pct+'%'));
+        toast(total>1?('جاري الإرسال ('+(idx+1)+'/'+total+') '+pct+'%'):('جاري الإرسال '+pct+'%'),'info');
       }
     };
     xhr.onload=()=>{
@@ -652,18 +706,18 @@ async function uploadFilesQueue(fileList){
       else throw new Error((res&&res.message)||'فشل الإرسال');
     }
     if(lastRes&&lastRes.warning){
-      toast(lastRes.warning);
+      toast(lastRes.warning,'warn');
     }else if(okCount>1){
-      toast(S.mode==='save'?'تم حفظ وتشغيل '+okCount+' ملفات على التلفاز':'تم إرسال '+okCount+' ملفات للتشغيل المؤقت');
+      toast(S.mode==='save'?'تم حفظ '+okCount+' ملفات':'تم إرسال '+okCount+' ملفات','ok');
     }else if(lastRes){
-      toast(lastRes.savedPermanently?('تم الحفظ والتشغيل في '+(lastRes.savedFolder||'Download/Quran TV')):'تم الإرسال للتشغيل المؤقت');
+      toast(lastRes.savedPermanently?('حُفظت: '+shortTxt(lastRes.savedFileName||'الملف')):'تم البث المؤقت',lastRes.savedPermanently?'ok':'info');
     }
     activeCoverKey='';
     setTimeout(()=>{pollStatus();loadTracks();},150);
     setTimeout(()=>{pollStatus();loadTracks();},650);
     setTimeout(()=>{pollStatus();loadTracks();},1500);
   }catch(_){
-    toast('تعذر إرسال الملف إلى التلفاز');
+    toast('تعذر إرسال الملف','bad');
   }finally{
     uploading=false;
   }
@@ -671,10 +725,81 @@ async function uploadFilesQueue(fileList){
 
 $('#files').onchange=e=>{const f=[...e.target.files];if(f.length){emit('files',{files:f,mode:S.mode});uploadFilesQueue(f);}e.target.value='';};
 
+/* نوافذ التأكيد وإعادة التسمية */
+function closeModal(){
+  const bd=$('#modalBd');
+  if(!bd||bd.hidden)return;
+  bd.classList.remove('open');
+  setTimeout(()=>{bd.hidden=true;$('#modal').innerHTML='';},210);
+}
+$('#modalBd').onclick=e=>{if(e.target===$('#modalBd'))closeModal();};
+
+function splitSurahAndReciter(track){
+  let title=track.t||'';
+  let rec=(track.rec&&track.rec!=='أخرى')?track.rec:'';
+  if(rec&&title.startsWith(rec)){
+    const stripped=title.slice(rec.length).replace(/^[\s\-–—_|.:]+/,'').trim();
+    if(stripped)title=stripped;
+  }
+  return {title,rec};
+}
+
+function openRenameModal(track){
+  const parts=splitSurahAndReciter(track);
+  const bd=$('#modalBd'),m=$('#modal');
+  m.innerHTML=`<h2>إعادة التسمية</h2><p>تعديل اسم السورة أو القارئ الظاهر على التلفاز</p><div class="fields"><label class="fld"><span>اسم السورة / التلاوة</span><input id="rnTitle" type="text" value="${'$'}{esc(parts.title)}" placeholder="اكتب اسم السورة" autocomplete="off"></label><label class="fld"><span>اسم القارئ (اختياري)</span><input id="rnReciter" type="text" value="${'$'}{esc(parts.rec)}" placeholder="اكتب اسم القارئ" autocomplete="off"></label></div><div class="m-acts"><button type="button" class="glass cap" id="mCancel">إلغاء</button><button type="button" class="glass cap tinted" id="mConfirm">حفظ التعديل</button></div>`;
+  bd.hidden=false;
+  requestAnimationFrame(()=>{bd.classList.add('open');$('#rnTitle')?.focus();});
+  $('#mCancel').onclick=closeModal;
+  const submit=async()=>{
+    const newTitle=($('#rnTitle')?.value||'').trim();
+    const newRec=($('#rnReciter')?.value||'').trim();
+    if(!newTitle&&!newRec){toast('يرجى إدخال اسم صالح','warn');return;}
+    const btn=$('#mConfirm');
+    btn.disabled=true;
+    const res=await cmd('rename_track',{id:track.id,title:newTitle,reciter:newRec});
+    closeModal();
+    if(res&&res.actionOk){
+      const composed=(newRec&&newTitle)?(newRec+' - '+newTitle):(newTitle||newRec);
+      track.t=composed;track.rec=newRec;
+      if(S.cur===track.id){S.title=composed;showTrack();}
+      renderList();
+      toast('تم التعديل: '+shortTxt(composed),'ok');
+      setTimeout(()=>{pollStatus();loadTracks();},150);
+    }else{
+      toast((res&&res.actionMessage)||'تعذر تعديل الاسم','bad');
+    }
+  };
+  $('#mConfirm').onclick=submit;
+  $('#rnTitle').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();submit();}};
+  $('#rnReciter').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();submit();}};
+}
+
+function openDeleteModal(track){
+  const bd=$('#modalBd'),m=$('#modal');
+  m.innerHTML=`<h2>حذف التلاوة</h2><p>هل تريد حذف «${'$'}{esc(shortTxt(track.t,28))}» نهائيًا من التلفاز؟</p><div class="m-acts"><button type="button" class="glass cap" id="mCancel">إلغاء</button><button type="button" class="glass cap danger" id="mConfirm">حذف</button></div>`;
+  bd.hidden=false;
+  requestAnimationFrame(()=>{bd.classList.add('open');$('#mCancel')?.focus();});
+  $('#mCancel').onclick=closeModal;
+  $('#mConfirm').onclick=async()=>{
+    $('#mConfirm').disabled=true;
+    const res=await cmd('delete_track',{id:track.id});
+    closeModal();
+    if(res&&res.actionOk){
+      T=T.filter(x=>x.id!==track.id);
+      renderList();
+      toast('تم الحذف: '+shortTxt(track.t),'bad');
+      setTimeout(()=>{pollStatus();loadTracks();},150);
+    }else{
+      toast((res&&res.actionMessage)||'تعذر حذف الملف','bad');
+    }
+  };
+}
+
 /* البحث وقائمة السور */
 function renderList(){
   const q=$('#q').value.trim().toLowerCase(),L=T.filter(x=>!q||(x.t+' '+x.s).toLowerCase().includes(q));
-  $('#list').innerHTML=L.length?L.map((x,idx)=>`<div class="row${'$'}{x.id===S.cur?' act':''}" data-id="${'$'}{esc(x.id)}" role="button" tabindex="0"><span class="n">${'$'}{x.id===S.cur?'<span class="eq"><i></i><i></i><i></i></span>':(idx+1)}</span><span class="tx"><b>${'$'}{esc(x.t)}</b>${'$'}{x.id===S.cur&&x.s?`<small>${'$'}{esc(x.s)}</small>`:''}</span><button class="star${'$'}{x.f?' f':''}" data-star="${'$'}{esc(x.id)}" aria-label="المفضلة" aria-pressed="${'$'}{!!x.f}">${'$'}{icon('star')}</button></div>`).join(''):'<p class="empty">لا توجد تلاوات مطابقة أو القائمة فارغة.</p>';
+  $('#list').innerHTML=L.length?L.map((x,idx)=>`<div class="row${'$'}{x.id===S.cur?' act':''}" data-id="${'$'}{esc(x.id)}" role="button" tabindex="0"><span class="n">${'$'}{x.id===S.cur?'<span class="eq"><i></i><i></i><i></i></span>':(idx+1)}</span><span class="tx"><b>${'$'}{esc(x.t)}</b>${'$'}{x.id===S.cur&&x.s?`<small>${'$'}{esc(x.s)}</small>`:''}</span><div class="acts"><button class="star${'$'}{x.f?' f':''}" data-star="${'$'}{esc(x.id)}" aria-label="المفضلة" aria-pressed="${'$'}{!!x.f}">${'$'}{icon('star')}</button><button class="more" data-more="${'$'}{esc(x.id)}" aria-haspopup="menu" aria-expanded="false" aria-label="خيارات التلاوة">${'$'}{icon('more')}</button></div></div>`).join(''):'<p class="empty">لا توجد تلاوات مطابقة أو القائمة فارغة.</p>';
 }
 function showTrack(){
   const x=T.find(y=>y.id===S.cur);
@@ -696,6 +821,22 @@ $('#list').onclick=e=>{
     renderList();
     emit('favorite',{id:x.id,on:!!x.f});
     cmd('toggle_favorite',{path:x.path||x.id,id:x.id});
+    toast(x.f?'أُضيفت للمفضلة':'أُزيلت من المفضلة','info');
+    return;
+  }
+  const mBtn=e.target.closest('[data-more]');
+  if(mBtn){
+    e.stopPropagation();
+    const mid=mBtn.dataset.more,x=T.find(y=>y.id===mid);
+    if(!x)return;
+    menu(mBtn,[
+      {v:'rename',t:'إعادة التسمية',i:'edit'},
+      {sep:1},
+      {v:'delete',t:'حذف التلاوة',i:'trash',bad:1}
+    ],'',v=>{
+      if(v==='rename')openRenameModal(x);
+      else if(v==='delete')openDeleteModal(x);
+    });
     return;
   }
   const r=e.target.closest('.row');
@@ -731,7 +872,7 @@ async function pollStatus(){
       S.rep=S.repMode!=='OFF';
       S.night=!!d.isNightMode;
       const sm=d.sleepTimerMinutes;
-      S.sleep=(sm&&sm>0)?String(sm):'off';
+      S.sleep=d.sleepUntilEndOfTrack?'end':((sm&&sm>0)?String(sm):'off');
       renderPlaybackButtons();
       renderSleep(d.sleepTimerRemainingSeconds||0);
     }
@@ -763,6 +904,7 @@ async function loadTracks(){
       id:String(x.id||''),
       t:x.title||x.surahNameArabic||x.fileName||'تلاوة',
       s:x.reciterOrSubtitle||x.reciterName||'',
+      rec:x.reciterName||'',
       path:x.filePath||'',
       sizeBytes:x.sizeBytes||0,
       f:x.isFavorite?1:0
@@ -1082,6 +1224,7 @@ loadTracks();
             "isNightMode": ${state.isNightMode},
             "sleepTimerMinutes": ${state.sleepTimerMinutes ?: "null"},
             "sleepTimerRemainingSeconds": ${state.sleepTimerRemainingSeconds},
+            "sleepUntilEndOfTrack": ${state.sleepUntilEndOfTrack},
             "isScreensaverActive": ${state.isScreensaverActive},
             "volumePercent": ${state.volumePercent},
             "isMuted": ${state.isMuted},
@@ -1121,6 +1264,9 @@ loadTracks();
 
         Log.i(TAG, "Command received from phone: action=$action")
 
+        var actionOk = true
+        var actionMessage = ""
+
         when (action) {
             "play_pause" -> onPlayPause()
             "play" -> {
@@ -1149,8 +1295,7 @@ loadTracks();
             "toggle_shuffle" -> onToggleShuffle()
             "toggle_repeat" -> onToggleRepeat()
             "set_timer" -> {
-                val minsStr = params["mins"] ?: "null"
-                val mins = if (minsStr == "null" || minsStr.isBlank()) null else minsStr.toIntOrNull()
+                val mins = parseTimerMinutesParam(params["mins"])
                 onSetSleepTimer(mins)
             }
             "set_volume" -> {
@@ -1169,10 +1314,24 @@ loadTracks();
                     onSeekMs(posMs)
                 }
             }
+            "rename_track" -> {
+                val id = params["id"] ?: ""
+                val title = params["title"] ?: ""
+                val reciter = params["reciter"]
+                val (ok, msg) = onRenameTrack(id, title, reciter)
+                actionOk = ok
+                actionMessage = msg
+            }
+            "delete_track" -> {
+                val id = params["id"] ?: ""
+                val (ok, msg) = onDeleteTrack(id)
+                actionOk = ok
+                actionMessage = msg
+            }
         }
 
         val updated = getCurrentState()
-        return """{"status":"success","action":"${escapeJson(action)}","repeatMode":"${updated.repeatMode.name}","isShuffle":${updated.isShuffle},"isNightMode":${updated.isNightMode},"isPlaying":${updated.isPlaying}}"""
+        return """{"status":"success","action":"${escapeJson(action)}","actionOk":$actionOk,"actionMessage":"${escapeJson(actionMessage)}","repeatMode":"${updated.repeatMode.name}","isShuffle":${updated.isShuffle},"isNightMode":${updated.isNightMode},"isPlaying":${updated.isPlaying},"sleepTimerMinutes":${updated.sleepTimerMinutes ?: "null"},"sleepUntilEndOfTrack":${updated.sleepUntilEndOfTrack}}"""
     }
 
     private fun parseQueryParams(query: String): Map<String, String> {

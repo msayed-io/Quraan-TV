@@ -29,6 +29,16 @@ data class SavedAudioResult(
     val warningMessage: String? = null
 )
 
+data class RenamedTrackResult(
+    val fileName: String,
+    val filePath: String,
+    val uri: Uri?,
+    val title: String,
+    val reciterName: String,
+    val subtitle: String,
+    val lastModifiedMs: Long
+)
+
 /**
  * Handles saving or temporary caching of Quran audio files sent from a companion phone.
  *
@@ -417,5 +427,204 @@ object QuranMediaSaver {
         }
         output.flush()
         return bytesReadTotal
+    }
+
+    /**
+     * Composes a clean audio filename preserving original extension from [surahTitleInput]
+     * and optional [reciterInput], so ReciterCategorizer & QuranScanner reflect edits cleanly.
+     */
+    fun buildRenamedFileName(
+        originalFileName: String,
+        surahTitleInput: String,
+        reciterInput: String?
+    ): String {
+        val ext = originalFileName.substringAfterLast('.', "").trim()
+        val cleanTitle = surahTitleInput
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(ILLEGAL_FILENAME_CHARS, " ")
+            .trim()
+            .trimEnd('.')
+        val cleanReciter = reciterInput
+            ?.replace(ILLEGAL_FILENAME_CHARS, " ")
+            ?.trim()
+            ?.trim('-', '_', '–', '—', '|', '.')
+            ?.takeIf { it.isNotBlank() && it != "أخرى" }
+
+        val combinedBase = when {
+            !cleanReciter.isNullOrBlank() && cleanTitle.isNotBlank() -> {
+                if (cleanTitle.contains(" - ") || cleanTitle.startsWith("$cleanReciter ")) {
+                    cleanTitle
+                } else {
+                    "$cleanReciter - $cleanTitle"
+                }
+            }
+            cleanTitle.isNotBlank() -> cleanTitle
+            !cleanReciter.isNullOrBlank() -> cleanReciter
+            else -> originalFileName.substringBeforeLast('.', originalFileName)
+        }
+
+        val withExt = if (ext.isNotBlank() && !combinedBase.endsWith(".$ext", ignoreCase = true)) {
+            "$combinedBase.$ext"
+        } else {
+            combinedBase
+        }
+        return sanitizeOriginalFilename(withExt)
+    }
+
+    /**
+     * Renames a Quran audio track on disk and/or MediaStore cleanly while preserving extension & metadata.
+     */
+    fun renameTrackFile(
+        context: Context,
+        track: AudioTrack,
+        surahTitleInput: String,
+        reciterInput: String? = null
+    ): RenamedTrackResult {
+        val desiredFileName = buildRenamedFileName(track.fileName, surahTitleInput, reciterInput)
+        if (desiredFileName.isBlank()) {
+            throw IllegalArgumentException("يرجى كتابة اسم صالح")
+        }
+
+        var updatedFilePath = track.filePath
+        var updatedUri = track.uri
+        var updatedLastMod = System.currentTimeMillis()
+        var finalFileName = desiredFileName
+        var renamedSucceeded = false
+
+        val sourceFile = track.filePath.takeIf { it.isNotBlank() && !it.startsWith("content://") }?.let { File(it) }
+        if (sourceFile != null && sourceFile.exists()) {
+            val parentDir = sourceFile.parentFile
+            if (parentDir != null) {
+                finalFileName = if (desiredFileName.equals(sourceFile.name, ignoreCase = true) && desiredFileName == sourceFile.name) {
+                    desiredFileName
+                } else {
+                    resolveUniqueFileName(desiredFileName) { candidate ->
+                        !candidate.equals(sourceFile.name, ignoreCase = false) && File(parentDir, candidate).exists()
+                    }
+                }
+                val destFile = File(parentDir, finalFileName)
+                if (destFile.absolutePath == sourceFile.absolutePath || sourceFile.renameTo(destFile)) {
+                    renamedSucceeded = true
+                    updatedFilePath = destFile.absolutePath
+                    updatedUri = safeFileUri(destFile) ?: track.uri
+                    updatedLastMod = destFile.lastModified().takeIf { it > 0L } ?: updatedLastMod
+
+                    // Sync MediaStore display name if this item came with a content:// URI
+                    if (track.uri?.scheme == "content" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        try {
+                            val cv = ContentValues().apply {
+                                put(MediaStore.Downloads.DISPLAY_NAME, finalFileName)
+                            }
+                            context.contentResolver.update(track.uri, cv, null, null)
+                            updatedUri = track.uri
+                        } catch (_: Exception) {
+                        }
+                    }
+
+                    try {
+                        MediaScannerConnection.scanFile(
+                            context,
+                            arrayOf(destFile.absolutePath),
+                            arrayOf(guessAudioMimeType(finalFileName)),
+                            null
+                        )
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+
+        // Fallback to MediaStore ContentResolver update if direct File.renameTo was blocked (Scoped Storage)
+        if (!renamedSucceeded && track.uri?.scheme == "content") {
+            try {
+                val cv = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, desiredFileName)
+                }
+                val rows = context.contentResolver.update(track.uri, cv, null, null)
+                if (rows > 0) {
+                    renamedSucceeded = true
+                    finalFileName = desiredFileName
+                    updatedUri = track.uri
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        resolveFileFromMediaStoreUri(context, track.uri, finalFileName)?.let { resolved ->
+                            updatedFilePath = resolved.absolutePath
+                            updatedLastMod = resolved.lastModified().takeIf { it > 0L } ?: updatedLastMod
+                        }
+                    }
+                }
+            } catch (se: SecurityException) {
+                throw IllegalStateException("نظام الأندرويد يمنع تعديل ملفات تطبيق آخر مباشرة")
+            } catch (e: Exception) {
+                Log.w(TAG, "ContentResolver rename failed: ${e.message}")
+            }
+        }
+
+        if (!renamedSucceeded) {
+            throw IllegalStateException("تعذر إعادة تسمية الملف على وحدة التخزين")
+        }
+
+        val cleanDisplayBase = finalFileName.substringBeforeLast('.', finalFileName).ifBlank { finalFileName }
+        val resolvedReciter = reciterInput
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && it != "أخرى" }
+            ?: ReciterCategorizer.extractReciterName(finalFileName)
+        val ext = finalFileName.substringAfterLast('.', "").uppercase()
+        val formattedSize = AudioTrack.formatSizeBytes(track.sizeBytes)
+        val newSubtitle = buildList {
+            if (resolvedReciter.isNotBlank() && resolvedReciter != "أخرى") add(resolvedReciter)
+            if (ext.isNotBlank()) add(ext)
+            if (formattedSize.isNotBlank()) add(formattedSize)
+        }.joinToString(" • ").ifBlank { track.reciterOrSubtitle }
+
+        return RenamedTrackResult(
+            fileName = finalFileName,
+            filePath = updatedFilePath,
+            uri = updatedUri,
+            title = cleanDisplayBase,
+            reciterName = resolvedReciter,
+            subtitle = newSubtitle,
+            lastModifiedMs = updatedLastMod
+        )
+    }
+
+    /**
+     * Permanently deletes a Quran audio file from disk and/or MediaStore.
+     */
+    fun deleteTrackFile(context: Context, track: AudioTrack) {
+        var deletedSomething = false
+        var securityBlocked = false
+
+        val diskFile = track.filePath.takeIf { it.isNotBlank() && !it.startsWith("content://") }?.let { File(it) }
+        if (diskFile != null) {
+            if (!diskFile.exists()) {
+                deletedSomething = true
+            } else if (diskFile.delete()) {
+                deletedSomething = true
+                try {
+                    MediaScannerConnection.scanFile(context, arrayOf(diskFile.absolutePath), null, null)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        if (track.uri?.scheme == "content") {
+            try {
+                val rows = context.contentResolver.delete(track.uri, null, null)
+                if (rows > 0) deletedSomething = true
+            } catch (_: SecurityException) {
+                securityBlocked = true
+            } catch (e: Exception) {
+                Log.w(TAG, "ContentResolver delete failed: ${e.message}")
+            }
+        }
+
+        val stillExistsOnDisk = diskFile != null && diskFile.exists()
+        if (!deletedSomething || stillExistsOnDisk) {
+            if (securityBlocked) {
+                throw IllegalStateException("النظام يمنع حذف ملفات خارجية لم يرسلها التطبيق")
+            }
+            throw IllegalStateException("تعذر حذف الملف من وحدة التخزين")
+        }
     }
 }

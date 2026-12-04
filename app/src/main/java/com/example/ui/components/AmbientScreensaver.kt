@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
@@ -40,7 +39,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.time.AccurateTimeManager
 import com.example.time.AccurateTimeState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -91,17 +89,10 @@ fun AmbientScreensaver(
     val amPmFormat = remember(resolvedTz) {
         SimpleDateFormat("a", Locale.ENGLISH).apply { timeZone = resolvedTz }
     }
-    val dateFormat = remember(resolvedTz) {
-        SimpleDateFormat("EEEE • d MMMM", Locale("ar")).apply { timeZone = resolvedTz }
-    }
 
     val hoursText = hoursFormat.format(currentDate)
     val minutesText = minutesFormat.format(currentDate)
     val amPmText = amPmFormat.format(currentDate)
-    val dateText = dateFormat.format(currentDate)
-    val regionName = remember(timeState.timeZoneId) {
-        AccurateTimeManager.getRegionDisplayName(timeState.timeZoneId)
-    }
 
     // Smooth infinite blinking transition for the clock colon
     val infiniteTransition = rememberInfiniteTransition(label = "colon_blink_transition")
@@ -183,18 +174,6 @@ fun AmbientScreensaver(
                         fontSize = 32.sp,
                         fontFamily = FontFamily.SansSerif,
                         fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Subtle OLED-safe Region & Sync Status Subtitle
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                    Text(
-                        text = "$dateText  •  $regionName  •  ${timeState.syncSource.displayLabelArabic}",
-                        color = platinumWhite.copy(alpha = 0.42f),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium
                     )
                 }
             }

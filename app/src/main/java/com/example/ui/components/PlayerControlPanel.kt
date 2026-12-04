@@ -80,6 +80,7 @@ import com.example.ui.theme.AppleTextSecondary
 import com.example.ui.theme.AppleTextTertiary
 import com.example.viewmodel.QuranPlayerUiState
 
+import android.view.KeyEvent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -94,6 +95,7 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.window.PopupProperties
 
 @Composable
@@ -195,12 +197,16 @@ fun PlayerControlPanel(
                     ) {
                         // Sleep Timer Clock Button with Floating Dropdown Menu
                         Box {
-                            val hasTimer = state.sleepTimerRemainingSeconds > 0
-                            val timerLabel = if (hasTimer) {
-                                val m = state.sleepTimerRemainingSeconds / 60
-                                val s = state.sleepTimerRemainingSeconds % 60
-                                String.format("%02d:%02d", m, s)
-                            } else null
+                            val hasTimer = state.sleepTimerRemainingSeconds > 0 || state.sleepUntilEndOfTrack
+                            val timerLabel = when {
+                                state.sleepUntilEndOfTrack -> "نهاية السورة"
+                                state.sleepTimerRemainingSeconds > 0 -> {
+                                    val m = state.sleepTimerRemainingSeconds / 60
+                                    val s = state.sleepTimerRemainingSeconds % 60
+                                    String.format("%02d:%02d", m, s)
+                                }
+                                else -> null
+                            }
 
                             FocusableCapsuleButton(
                                 onClick = { showSleepTimerOptions = !showSleepTimerOptions },
@@ -210,7 +216,7 @@ fun PlayerControlPanel(
                                 isActiveToggle = hasTimer,
                                 buttonSize = 34.dp,
                                 iconSize = 16.dp,
-                                shape = CircleShape,
+                                shape = if (timerLabel != null) RoundedCornerShape(17.dp) else CircleShape,
                                 testTag = "btn_sleep_timer"
                             )
 
@@ -224,17 +230,28 @@ fun PlayerControlPanel(
                                 tonalElevation = 0.dp,
                                 shadowElevation = 16.dp,
                                 modifier = Modifier
-                                    .width(200.dp)
+                                    .width(220.dp)
                                     .padding(2.dp),
                                 properties = PopupProperties(focusable = true)
                             ) {
+                                AppleDropdownMenuItem(
+                                    label = "عند نهاية السورة الحالية",
+                                    icon = if (state.sleepUntilEndOfTrack) Icons.Default.Check else Icons.Default.Timer,
+                                    isActive = state.sleepUntilEndOfTrack,
+                                    onClick = {
+                                        showSleepTimerOptions = false
+                                        onSetSleepTimer?.invoke(-1)
+                                    }
+                                )
+                                AppleMenuDivider()
+
                                 listOf(
                                     Pair(15, "15 دقيقة"),
                                     Pair(30, "30 دقيقة"),
                                     Pair(45, "45 دقيقة"),
                                     Pair(60, "ساعة كاملة")
                                 ).forEach { (mins, labelStr) ->
-                                    val isCurrent = state.sleepTimerMinutes == mins
+                                    val isCurrent = !state.sleepUntilEndOfTrack && state.sleepTimerMinutes == mins
                                     AppleDropdownMenuItem(
                                         label = labelStr,
                                         icon = if (isCurrent) Icons.Default.Check else Icons.Default.Timer,
@@ -250,7 +267,7 @@ fun PlayerControlPanel(
                                 AppleDropdownMenuItem(
                                     label = "إيقاف المؤقت",
                                     icon = Icons.Default.Close,
-                                    isActive = state.sleepTimerMinutes == null,
+                                    isActive = state.sleepTimerMinutes == null && !state.sleepUntilEndOfTrack,
                                     onClick = {
                                         showSleepTimerOptions = false
                                         onSetSleepTimer?.invoke(null)
@@ -726,6 +743,22 @@ private fun AppleDropdownMenuItem(
             )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
+            .onKeyEvent { keyEvent ->
+                if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                    when (keyEvent.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_CENTER,
+                        KeyEvent.KEYCODE_ENTER,
+                        KeyEvent.KEYCODE_NUMPAD_ENTER,
+                        KeyEvent.KEYCODE_BUTTON_A -> {
+                            onClick()
+                            true
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

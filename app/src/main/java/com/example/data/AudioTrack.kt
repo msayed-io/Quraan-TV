@@ -12,19 +12,9 @@ data class AudioTrack(
     val uri: Uri?,
     val durationMs: Long = 0L,
     val sizeBytes: Long = 0L,
-    val isSample: Boolean = false,
+    val lastModifiedMs: Long = 0L,
     val reciterName: String = ""
 ) {
-    val formattedDuration: String
-        get() = formatDuration(durationMs)
-
-    val formattedSize: String
-        get() {
-            if (sizeBytes <= 0) return ""
-            val mb = sizeBytes / (1024.0 * 1024.0)
-            return String.format("%.1f MB", mb)
-        }
-
     companion object {
         fun formatSizeBytes(sizeBytes: Long): String {
             if (sizeBytes <= 0) return ""

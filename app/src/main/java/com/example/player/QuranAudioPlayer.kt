@@ -31,6 +31,9 @@ class QuranAudioPlayer(
     private var fadeJob: Job? = null
     private var currentVolume: Float = 1.0f
 
+    val hasActivePlayer: Boolean
+        get() = mediaPlayer != null
+
     val isPlaying: Boolean
         get() = try {
             mediaPlayer?.isPlaying == true
@@ -65,7 +68,7 @@ class QuranAudioPlayer(
         applyNightModeEqualizer()
     }
 
-    fun playTrack(track: AudioTrack, onPrepared: () -> Unit) {
+    fun playTrack(track: AudioTrack, startPositionMs: Long = 0L, onPrepared: () -> Unit) {
         try {
             // Cancel previous fade job
             fadeJob?.cancel()
@@ -74,10 +77,10 @@ class QuranAudioPlayer(
             // If a track is currently playing, smooth fade out before switching
             if (isPlaying) {
                 fadeVolume(from = currentVolume, to = 0.0f, durationMs = 250L) {
-                    initAndStartTrack(track, onPrepared)
+                    initAndStartTrack(track, startPositionMs, onPrepared)
                 }
             } else {
-                initAndStartTrack(track, onPrepared)
+                initAndStartTrack(track, startPositionMs, onPrepared)
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error initializing player: ${e.message}", e)
@@ -85,7 +88,7 @@ class QuranAudioPlayer(
         }
     }
 
-    private fun initAndStartTrack(track: AudioTrack, onPrepared: () -> Unit) {
+    private fun initAndStartTrack(track: AudioTrack, startPositionMs: Long, onPrepared: () -> Unit) {
         try {
             releasePlayer()
             currentTrack = track
@@ -130,6 +133,15 @@ class QuranAudioPlayer(
 
                 setOnPreparedListener { mp ->
                     try {
+                        val totalDuration = mp.duration.toLong()
+                        if (startPositionMs > 0L && (totalDuration <= 0L || startPositionMs < totalDuration - 2500L)) {
+                            val clamped = if (totalDuration > 0L) startPositionMs.coerceIn(0L, totalDuration - 1000L) else startPositionMs
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                mp.seekTo(clamped, MediaPlayer.SEEK_CLOSEST)
+                            } else {
+                                mp.seekTo(clamped.toInt())
+                            }
+                        }
                         mp.start()
                         setupEqualizer(mp.audioSessionId)
                         applyNightModeEqualizer()
@@ -197,6 +209,24 @@ class QuranAudioPlayer(
         } catch (e: Exception) {
             Log.e(TAG, "Error pausing playback: ${e.message}")
             onCompleted?.invoke()
+        }
+    }
+
+    /**
+     * Immediate synchronous pause without waiting for async fade animations.
+     * Essential for Sleep Timer expiration so audio stops deterministically.
+     */
+    fun pauseImmediately() {
+        fadeJob?.cancel()
+        fadeJob = null
+        try {
+            val mp = mediaPlayer ?: return
+            setVolumeInternal(0.0f)
+            if (mp.isPlaying) {
+                mp.pause()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error in pauseImmediately: ${e.message}")
         }
     }
 

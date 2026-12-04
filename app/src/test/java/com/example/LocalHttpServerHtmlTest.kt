@@ -48,7 +48,7 @@ class LocalHttpServerHtmlTest {
     }
 
     @Test
-    fun `remote html page wires all real tv endpoints`() {
+    fun `remote html page wires all real tv endpoints and file management ui`() {
         val html = LocalHttpServer.HTML_REMOTE_PAGE
         assertTrue(html.contains("/api/status"))
         assertTrue(html.contains("/api/tracks"))
@@ -56,6 +56,15 @@ class LocalHttpServerHtmlTest {
         assertTrue(html.contains("/api/command"))
         assertTrue(html.contains("/api/cast_audio"))
         assertTrue(html.contains("/api/sync_time"))
+        assertTrue(html.contains("عند نهاية السورة الحالية"))
+        assertTrue(html.contains("d.sleepUntilEndOfTrack"))
+        assertTrue(html.contains("id=\"modalBd\""))
+        assertTrue(html.contains("data-more="))
+        assertTrue(html.contains("openRenameModal"))
+        assertTrue(html.contains("openDeleteModal"))
+        assertTrue(html.contains("rename_track"))
+        assertTrue(html.contains("delete_track"))
+        assertTrue(html.contains("id=\"toastTx\""))
     }
 
     @Test
